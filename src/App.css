@@ -1,0 +1,49 @@
+.numeric-input {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.numeric-input::-webkit-inner-spin-button,
+.numeric-input::-webkit-outer-spin-button {
+  margin: 0;
+  -webkit-appearance: none;
+}
+
+.planner-scroll-region {
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.planner-scroll-region::-webkit-scrollbar {
+  width: 7px;
+}
+
+.planner-scroll-region::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.planner-scroll-region::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #334155;
+}
+
+.planner-scroll-region::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* Hide scrollbars cleanly for horizontal day tabs on touch devices while preserving scroll */
+.tp-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.tp-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Dark-themed subtle dot grid background accent */
+.tp-dot-grid {
+  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
