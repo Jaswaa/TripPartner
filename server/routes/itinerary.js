@@ -769,7 +769,7 @@ export const createItineraryRouter = ({
       })
     }
 
-    const existingOperation = store.trips.findGenerationByKey(
+    const existingOperation = await store.trips.findGenerationByKey(
       request.user.id,
       idempotencyKey,
     )
@@ -792,7 +792,7 @@ export const createItineraryRouter = ({
 
     if (
       tripId !== undefined
-      && !store.trips.findByIdForUser(request.user.id, tripId)
+      && !(await store.trips.findByIdForUser(request.user.id, tripId))
     ) {
       return response.status(404).json({ error: 'Trip was not found.' })
     }
@@ -1405,7 +1405,7 @@ export const createItineraryRouter = ({
     stage = 'database_persistence'
     try {
       const trip = tripId === undefined
-        ? store.trips.createGenerated({
+        ? await store.trips.createGenerated({
           ...tripData,
           idempotencyKey,
         }, {
@@ -1413,7 +1413,7 @@ export const createItineraryRouter = ({
           requestHash,
           createdAt,
         })
-        : store.trips.updateGeneratedForUser({
+        : await store.trips.updateGeneratedForUser({
           userId: request.user.id,
           id: tripId,
           trip: tripData,
@@ -1436,7 +1436,7 @@ export const createItineraryRouter = ({
     } catch (saveError) {
       let concurrentOperation
       try {
-        concurrentOperation = store.trips.findGenerationByKey(
+        concurrentOperation = await store.trips.findGenerationByKey(
           request.user.id,
           idempotencyKey,
         )

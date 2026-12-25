@@ -263,7 +263,7 @@ export const createAuthRouter = ({
         })
       }
 
-      if (store.users.findByEmail(email)) {
+      if (await store.users.findByEmail(email)) {
         return response.status(409).json({
           error: 'An account with this email already exists. Sign in instead.',
           details: { email: 'This email is already registered.' },
@@ -287,10 +287,7 @@ export const createAuthRouter = ({
 
       let user
       try {
-        store.transaction(() => {
-          user = store.users.create(userRecord)
-          store.sessions.create(session)
-        })
+        user = await store.users.createWithSession(userRecord, session)
       } catch (error) {
         if (isDuplicateEmailError(error)) {
           return response.status(409).json({
@@ -325,7 +322,7 @@ export const createAuthRouter = ({
         })
       }
 
-      const user = store.users.findByEmail(email)
+      const user = await store.users.findByEmail(email)
       const passwordHash = user?.passwordHash ?? await getDummyPasswordHash()
       const passwordMatches = await verifyPassword(password, passwordHash)
       if (!user || !passwordMatches) {
@@ -333,7 +330,7 @@ export const createAuthRouter = ({
       }
 
       const { session, tokens } = await createSession({ user, jwtSecret })
-      store.sessions.create(session)
+      await store.sessions.create(session)
       const csrfToken = writeAuthCookies(response, tokens)
       response.set('Cache-Control', 'no-store')
       return response.json({ user: publicUser(user), csrfToken })
@@ -352,7 +349,7 @@ export const createAuthRouter = ({
       }
 
       const oldHash = hashRefreshToken(refreshToken)
-      const session = store.sessions.findByRefreshTokenHash(oldHash)
+      const session = await store.sessions.findByRefreshTokenHash(oldHash)
       const now = new Date()
       if (
         !session
@@ -363,9 +360,9 @@ export const createAuthRouter = ({
         return response.status(401).json({ error: 'Your session has expired. Please sign in again.' })
       }
 
-      const user = store.users.findById(session.userId)
+      const user = await store.users.findById(session.userId)
       if (!user) {
-        store.sessions.revoke(session.id, now.toISOString())
+        await store.sessions.revoke(session.id, now.toISOString())
         clearSessionCookies(response, cookiePolicy)
         return response.status(401).json({ error: 'Your account could not be found. Please sign in again.' })
       }
@@ -378,7 +375,7 @@ export const createAuthRouter = ({
         secret: jwtSecret,
         now: now.getTime(),
       })
-      const rotated = store.sessions.rotateRefreshToken({
+      const rotated = await store.sessions.rotateRefreshToken({
         id: session.id,
         oldHash,
         newHash: hashRefreshToken(nextRefreshToken),
@@ -406,7 +403,7 @@ export const createAuthRouter = ({
     async (request, response) => {
       const refreshToken = request.cookies?.[REFRESH_COOKIE]
       let session = typeof refreshToken === 'string'
-        ? store.sessions.findByRefreshTokenHash(hashRefreshToken(refreshToken))
+        ? await store.sessions.findByRefreshTokenHash(hashRefreshToken(refreshToken))
         : null
 
       if (!session) {
@@ -414,7 +411,7 @@ export const createAuthRouter = ({
         if (typeof accessToken === 'string') {
           try {
             const claims = await verifyAccessToken(accessToken, jwtSecret)
-            session = store.sessions.findById(claims.sessionId)
+            session = await store.sessions.findById(claims.sessionId)
           } catch {
             session = null
           }
@@ -422,7 +419,7 @@ export const createAuthRouter = ({
       }
 
       if (session && !session.revokedAt) {
-        store.sessions.revoke(session.id, new Date().toISOString())
+        await store.sessions.revoke(session.id, new Date().toISOString())
       }
 
       clearSessionCookies(response, cookiePolicy)
@@ -433,8 +430,8 @@ export const createAuthRouter = ({
     },
   )
 
-  router.get('/me', requireConfiguration, requireAuth, (request, response) => {
-    const user = store.users.findById(request.user.id)
+  router.get('/me', requireConfiguration, requireAuth, async (request, response) => {
+    const user = await store.users.findById(request.user.id)
     response.set('Cache-Control', 'no-store')
     return response.json({ user: publicUser(user) })
   })
@@ -444,7 +441,7 @@ export const createAuthRouter = ({
     requireConfiguration,
     requireAuth,
     requireTrustedOriginAndCsrf,
-    (request, response) => {
+    async (request, response) => {
       if (!isObjectBody(request.body)) {
         return response.status(400).json({ error: 'Enter valid profile details.' })
       }
@@ -459,7 +456,7 @@ export const createAuthRouter = ({
         })
       }
 
-      const currentUser = store.users.findById(request.user.id)
+      const currentUser = await store.users.findById(request.user.id)
       const name = Object.hasOwn(request.body, 'name')
         && typeof request.body.name === 'string'
         ? request.body.name.trim()
@@ -483,7 +480,7 @@ export const createAuthRouter = ({
         })
       }
 
-      const existingUser = store.users.findByEmail(email)
+      const existingUser = await store.users.findByEmail(email)
       if (existingUser && existingUser.id !== currentUser.id) {
         return response.status(409).json({
           error: 'An account with this email already exists.',
@@ -493,7 +490,7 @@ export const createAuthRouter = ({
 
       let user
       try {
-        user = store.users.updateProfile({
+        user = await store.users.updateProfile({
           id: currentUser.id,
           name,
           email,

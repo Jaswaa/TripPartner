@@ -1,12 +1,17 @@
 import cookieParser from 'cookie-parser'
 import cors from 'cors'
 import express from 'express'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createRequireAuth } from './authMiddleware.js'
 import { createAuthRouter, createRequireTrustedOriginAndCsrf } from './routes/auth.js'
 import { createAssistantRouter } from './routes/assistant.js'
 import { createItineraryRouter } from './routes/itinerary.js'
 import { createGroupRouter } from './routes/group.js'
 import { createTripsRouter } from './routes/trips.js'
+
+const defaultDistDir = fileURLToPath(new URL('../../dist', import.meta.url))
 
 export const createApp = ({
   store,
@@ -27,6 +32,8 @@ export const createApp = ({
   assistantRateLimit,
   assistantGeminiRetrySleep,
   assistantGeminiRetryRandom,
+  staticDistDir = defaultDistDir,
+  serveStatic = nodeEnvironment === 'production',
 }) => {
   if (!['lax', 'strict', 'none'].includes(cookieSameSite)) {
     throw new Error('COOKIE_SAME_SITE must be lax, strict, or none.')
@@ -100,7 +107,7 @@ export const createApp = ({
   app.use(express.json({ limit: '32kb' }))
 
   app.get('/api/health', (_request, response) => {
-    response.json({ status: 'ok' })
+    response.json({ status: 'ok', database: store?.dialect || 'sqlite' })
   })
 
   app.use('/api/auth', createAuthRouter({
@@ -183,6 +190,19 @@ export const createApp = ({
       requireTrustedOriginAndCsrf(request, response, next)
     ))
   }, itineraryRouter)
+
+  // Unified production hosting: serve compiled React app & SPA fallback without touching /api/*
+  if (serveStatic && staticDistDir && existsSync(resolve(staticDistDir, 'index.html'))) {
+    const resolvedDist = resolve(staticDistDir)
+    const indexHtml = resolve(resolvedDist, 'index.html')
+    app.use('/api', (_request, response) => {
+      response.status(404).json({ error: 'API endpoint not found.' })
+    })
+    app.use(express.static(resolvedDist, { index: false }))
+    app.get(/^(?!\/api(?:\/|$)).*/, (_request, response) => {
+      response.sendFile(indexHtml)
+    })
+  }
 
   app.use((error, _request, response, _next) => {
     if (error.type === 'entity.parse.failed') {

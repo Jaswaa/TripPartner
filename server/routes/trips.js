@@ -66,17 +66,17 @@ export const createTripsRouter = ({
 }) => {
   const router = Router()
 
-  router.get('/', requireAuth, (request, response) => {
+  router.get('/', requireAuth, async (request, response) => {
     response.set('Cache-Control', 'no-store')
-    return response.json({ trips: store.trips.listByUser(request.user.id) })
+    return response.json({ trips: await store.trips.listByUser(request.user.id) })
   })
 
-  router.get('/:id', requireAuth, (request, response) => {
+  router.get('/:id', requireAuth, async (request, response) => {
     if (!TRIP_ID_PATTERN.test(request.params.id)) {
       return response.status(400).json({ error: 'Trip ID is invalid.' })
     }
 
-    const trip = store.trips.findByIdForUser(request.user.id, request.params.id)
+    const trip = await store.trips.findByIdForUser(request.user.id, request.params.id)
     if (!trip) {
       return response.status(404).json({ error: 'Trip was not found.' })
     }
@@ -85,7 +85,7 @@ export const createTripsRouter = ({
     return response.json({ trip })
   })
 
-  router.patch('/:id', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
+  router.patch('/:id', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
     if (!TRIP_ID_PATTERN.test(request.params.id)) {
       return response.status(400).json({ error: 'Trip ID is invalid.' })
     }
@@ -94,7 +94,7 @@ export const createTripsRouter = ({
       return response.status(400).json({ error: 'Provide trip details to update.' })
     }
 
-    const currentTrip = store.trips.findByIdForUser(request.user.id, request.params.id)
+    const currentTrip = await store.trips.findByIdForUser(request.user.id, request.params.id)
     if (!currentTrip) {
       return response.status(404).json({ error: 'Trip was not found.' })
     }
@@ -107,7 +107,7 @@ export const createTripsRouter = ({
       })
     }
 
-    const trip = store.trips.updateInputsForUser(
+    const trip = await store.trips.updateInputsForUser(
       request.user.id,
       request.params.id,
       inputs,
@@ -121,12 +121,12 @@ export const createTripsRouter = ({
     return response.json({ trip })
   })
 
-  router.delete('/:id', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
+  router.delete('/:id', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
     if (!TRIP_ID_PATTERN.test(request.params.id)) {
       return response.status(400).json({ error: 'Trip ID is invalid.' })
     }
 
-    if (!store.trips.deleteForUser(request.user.id, request.params.id)) {
+    if (!(await store.trips.deleteForUser(request.user.id, request.params.id))) {
       return response.status(404).json({ error: 'Trip was not found.' })
     }
 

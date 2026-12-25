@@ -267,7 +267,7 @@ export const createAssistantRouter = ({
       })
     }
 
-    const trip = store.trips.findByIdForUser(request.user.id, request.body.tripId)
+    const trip = await store.trips.findByIdForUser(request.user.id, request.body.tripId)
     if (!trip) {
       return response.status(404).json({ error: 'Trip was not found.' })
     }

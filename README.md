@@ -116,6 +116,31 @@ npm run lint
 npm run build
 ```
 
+## Free Cloud Deployment (Render Free + Turso Free)
+
+TripPartner supports unified single-service hosting where Express serves both the compiled React frontend (`dist/`) and `/api/*` from the same origin, backed by **Turso Cloud Free (libSQL)**. Local development continues to use SQLite automatically.
+
+1. **Create a free Turso database:**
+   - Sign in at https://turso.tech and create a database on the Starter (Free) plan.
+   - Copy the database URL (`TURSO_DATABASE_URL`, starts with `libsql://`) and generate an auth token (`TURSO_AUTH_TOKEN`).
+   - All migrations in `server/db/migrations/` run automatically and idempotently on first server startup.
+2. **Create a free Render Web Service (using `render.yaml` or manual setup):**
+   - Connect your GitHub repository (`https://github.com/Jaswaa/TripPartner`).
+   - **Runtime:** Node 22 (`>=22 <23`)
+   - **Plan:** Free
+   - **Build Command:** `npm ci && npm run build && npm --prefix server ci`
+   - **Start Command:** `npm --prefix server start`
+   - **Health Check Path:** `/api/health`
+3. **Set Render environment variables (names only — never commit values):**
+   - `NODE_ENV=production`
+   - `COOKIE_SAME_SITE=lax` *(same-origin hosting)*
+   - `TURSO_DATABASE_URL`
+   - `TURSO_AUTH_TOKEN`
+   - `GEMINI_API_KEY`
+   - `JWT_SECRET` *(32+ random bytes)*
+   - `FRONTEND_ORIGIN` *(your exact Render HTTPS URL, e.g. `https://trippartner.onrender.com`, no trailing slash)*
+   - `VITE_API_BASE_URL` *(leave empty in production for same-origin requests)*
+
 ## API Overview
 
 - `GET /api/health` — Server health check

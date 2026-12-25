@@ -28,10 +28,10 @@ const isValidDate = (value) => {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
-const buildGroupPayload = (store, userId, trip) => {
-  const travellers = store.group.listTravellers(trip.id, userId)
-  const expenses = store.group.listExpenses(trip.id, userId)
-  const payments = store.group.listPayments(trip.id, userId)
+const buildGroupPayload = async (store, userId, trip) => {
+  const travellers = await store.group.listTravellers(trip.id, userId)
+  const expenses = await store.group.listExpenses(trip.id, userId)
+  const payments = await store.group.listPayments(trip.id, userId)
   const estimatedCandidates = buildEstimatedExpensesFromItinerary(trip.itinerary)
   const existingSourceKeys = new Set(
     expenses.map((expense) => expense.sourceKey).filter(Boolean),
@@ -63,13 +63,13 @@ const buildGroupPayload = (store, userId, trip) => {
   }
 }
 
-const ensureOwnTrip = (request, response, store) => {
+const ensureOwnTrip = async (request, response, store) => {
   const { tripId } = request.params
   if (!UUID_PATTERN.test(tripId)) {
     response.status(400).json({ error: 'Trip ID is invalid.' })
     return null
   }
-  const trip = store.trips.findByIdForUser(request.user.id, tripId)
+  const trip = await store.trips.findByIdForUser(request.user.id, tripId)
   if (!trip) {
     response.status(404).json({ error: 'Trip was not found.' })
     return null
@@ -91,11 +91,11 @@ export const createGroupRouter = ({
   const router = Router({ mergeParams: true })
 
   // GET group snapshot (auto-initializes traveller slots from trip.travellers if empty).
-  router.get('/', requireAuth, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.get('/', requireAuth, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
 
-    store.group.ensureInitialTravellers({
+    await store.group.ensureInitialTravellers({
       tripId: trip.id,
       userId: request.user.id,
       count: trip.travellers,
@@ -103,12 +103,12 @@ export const createGroupRouter = ({
     })
 
     response.set('Cache-Control', 'no-store')
-    return response.json(buildGroupPayload(store, request.user.id, trip))
+    return response.json(await buildGroupPayload(store, request.user.id, trip))
   })
 
   // --- TRAVELLERS ---
-  router.post('/travellers', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.post('/travellers', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
     if (!isObjectBody(request.body)) {
       return response.status(400).json({ error: 'Invalid traveller payload.' })
@@ -123,7 +123,7 @@ export const createGroupRouter = ({
     }
 
     const now = new Date().toISOString()
-    const traveller = store.group.addTraveller({
+    const traveller = await store.group.addTraveller({
       id: randomUUID(),
       tripId: trip.id,
       userId: request.user.id,
@@ -136,12 +136,12 @@ export const createGroupRouter = ({
     response.set('Cache-Control', 'no-store')
     return response.status(201).json({
       traveller,
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 
-  router.patch('/travellers/:travellerId', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.patch('/travellers/:travellerId', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
     const { travellerId } = request.params
     if (!UUID_PATTERN.test(travellerId)) {
@@ -151,7 +151,7 @@ export const createGroupRouter = ({
       return response.status(400).json({ error: 'Invalid traveller update payload.' })
     }
 
-    const existing = store.group.findTraveller(trip.id, request.user.id, travellerId)
+    const existing = await store.group.findTraveller(trip.id, request.user.id, travellerId)
     if (!existing) {
       return response.status(404).json({ error: 'Traveller was not found.' })
     }
@@ -171,7 +171,7 @@ export const createGroupRouter = ({
       return response.status(400).json({ error: 'Traveller name cannot be empty.' })
     }
 
-    const traveller = store.group.updateTraveller({
+    const traveller = await store.group.updateTraveller({
       id: travellerId,
       tripId: trip.id,
       userId: request.user.id,
@@ -185,19 +185,19 @@ export const createGroupRouter = ({
     response.set('Cache-Control', 'no-store')
     return response.json({
       traveller,
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 
-  router.delete('/travellers/:travellerId', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.delete('/travellers/:travellerId', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
     const { travellerId } = request.params
     if (!UUID_PATTERN.test(travellerId)) {
       return response.status(400).json({ error: 'Traveller ID is invalid.' })
     }
 
-    const result = store.group.removeTraveller({
+    const result = await store.group.removeTraveller({
       id: travellerId,
       tripId: trip.id,
       userId: request.user.id,
@@ -211,18 +211,18 @@ export const createGroupRouter = ({
     response.set('Cache-Control', 'no-store')
     return response.json({
       ...result,
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 
   // --- EXPENSES ---
-  router.post('/expenses/import-estimates', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.post('/expenses/import-estimates', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
 
     const estimatedItems = buildEstimatedExpensesFromItinerary(trip.itinerary)
     const now = new Date().toISOString()
-    const result = store.group.importEstimatedExpenses({
+    const result = await store.group.importEstimatedExpenses({
       tripId: trip.id,
       userId: request.user.id,
       items: estimatedItems,
@@ -232,12 +232,12 @@ export const createGroupRouter = ({
     response.set('Cache-Control', 'no-store')
     return response.json({
       ...result,
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 
-  router.post('/expenses', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.post('/expenses', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
     if (!isObjectBody(request.body)) {
       return response.status(400).json({ error: 'Invalid expense payload.' })
@@ -249,7 +249,7 @@ export const createGroupRouter = ({
     }
 
     if (idempotencyKey) {
-      const existing = store.group.findExpenseByIdempotencyKey(request.user.id, idempotencyKey)
+      const existing = await store.group.findExpenseByIdempotencyKey(request.user.id, idempotencyKey)
       if (existing) {
         if (existing.tripId !== trip.id) {
           return response.status(409).json({ error: 'This request key was already used for another trip.' })
@@ -257,7 +257,7 @@ export const createGroupRouter = ({
         return response.json({
           expense: { ...existing, amountINR: paiseToRupees(existing.amountPaise) },
           duplicate: true,
-          group: buildGroupPayload(store, request.user.id, trip),
+          group: await buildGroupPayload(store, request.user.id, trip),
         })
       }
     }
@@ -275,7 +275,7 @@ export const createGroupRouter = ({
       return response.status(400).json({ error: 'Select or enter an expense category.' })
     }
 
-    const travellers = store.group.listTravellers(trip.id, request.user.id)
+    const travellers = await store.group.listTravellers(trip.id, request.user.id)
     const activeTravellerIds = travellers.filter((t) => t.isActive).map((t) => t.id)
     const validTravellerIds = travellers.map((t) => t.id)
 
@@ -297,7 +297,7 @@ export const createGroupRouter = ({
     }
 
     const now = new Date().toISOString()
-    const expense = store.group.createExpense({
+    const expense = await store.group.createExpense({
       id: randomUUID(),
       tripId: trip.id,
       userId: request.user.id,
@@ -316,12 +316,12 @@ export const createGroupRouter = ({
     response.set('Cache-Control', 'no-store')
     return response.status(201).json({
       expense: { ...expense, amountINR: paiseToRupees(expense.amountPaise) },
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 
-  router.patch('/expenses/:expenseId', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.patch('/expenses/:expenseId', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
     const { expenseId } = request.params
     if (!UUID_PATTERN.test(expenseId)) {
@@ -331,7 +331,7 @@ export const createGroupRouter = ({
       return response.status(400).json({ error: 'Invalid expense update payload.' })
     }
 
-    const existing = store.group.findExpense(trip.id, request.user.id, expenseId)
+    const existing = await store.group.findExpense(trip.id, request.user.id, expenseId)
     if (!existing) {
       return response.status(404).json({ error: 'Expense was not found.' })
     }
@@ -353,7 +353,7 @@ export const createGroupRouter = ({
       return response.status(400).json({ error: 'Expense category cannot be empty.' })
     }
 
-    const travellers = store.group.listTravellers(trip.id, request.user.id)
+    const travellers = await store.group.listTravellers(trip.id, request.user.id)
     const activeTravellerIds = travellers.filter((t) => t.isActive).map((t) => t.id)
     const validTravellerIds = travellers.map((t) => t.id)
 
@@ -375,7 +375,7 @@ export const createGroupRouter = ({
       return response.status(400).json({ error: computed.error })
     }
 
-    const expense = store.group.updateExpense({
+    const expense = await store.group.updateExpense({
       id: expenseId,
       tripId: trip.id,
       userId: request.user.id,
@@ -391,32 +391,32 @@ export const createGroupRouter = ({
     response.set('Cache-Control', 'no-store')
     return response.json({
       expense: { ...expense, amountINR: paiseToRupees(expense.amountPaise) },
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 
-  router.delete('/expenses/:expenseId', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.delete('/expenses/:expenseId', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
     const { expenseId } = request.params
     if (!UUID_PATTERN.test(expenseId)) {
       return response.status(400).json({ error: 'Expense ID is invalid.' })
     }
 
-    if (!store.group.deleteExpense(trip.id, request.user.id, expenseId)) {
+    if (!(await store.group.deleteExpense(trip.id, request.user.id, expenseId))) {
       return response.status(404).json({ error: 'Expense was not found.' })
     }
 
     response.set('Cache-Control', 'no-store')
     return response.json({
       deleted: true,
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 
   // --- PAYMENTS ---
-  router.post('/payments', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.post('/payments', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
     if (!isObjectBody(request.body)) {
       return response.status(400).json({ error: 'Invalid payment payload.' })
@@ -428,7 +428,7 @@ export const createGroupRouter = ({
     }
 
     if (idempotencyKey) {
-      const existing = store.group.findPaymentByIdempotencyKey(request.user.id, idempotencyKey)
+      const existing = await store.group.findPaymentByIdempotencyKey(request.user.id, idempotencyKey)
       if (existing) {
         if (existing.tripId !== trip.id) {
           return response.status(409).json({ error: 'This payment key was already used for another trip.' })
@@ -436,7 +436,7 @@ export const createGroupRouter = ({
         return response.json({
           payment: { ...existing, amountINR: paiseToRupees(existing.amountPaise) },
           duplicate: true,
-          group: buildGroupPayload(store, request.user.id, trip),
+          group: await buildGroupPayload(store, request.user.id, trip),
         })
       }
     }
@@ -445,7 +445,7 @@ export const createGroupRouter = ({
     if (typeof travellerId !== 'string' || !UUID_PATTERN.test(travellerId)) {
       return response.status(400).json({ error: 'Select a valid traveller.' })
     }
-    if (!store.group.findTraveller(trip.id, request.user.id, travellerId)) {
+    if (!(await store.group.findTraveller(trip.id, request.user.id, travellerId))) {
       return response.status(404).json({ error: 'Traveller was not found on this trip.' })
     }
 
@@ -463,7 +463,7 @@ export const createGroupRouter = ({
     const category = request.body.category ? cleanText(request.body.category, 60) || null : null
     const notes = cleanText(request.body.notes, 300)
 
-    const payment = store.group.createPayment({
+    const payment = await store.group.createPayment({
       id: randomUUID(),
       tripId: trip.id,
       userId: request.user.id,
@@ -480,12 +480,12 @@ export const createGroupRouter = ({
     response.set('Cache-Control', 'no-store')
     return response.status(201).json({
       payment: { ...payment, amountINR: paiseToRupees(payment.amountPaise) },
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 
-  router.patch('/payments/:paymentId', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.patch('/payments/:paymentId', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
     const { paymentId } = request.params
     if (!UUID_PATTERN.test(paymentId)) {
@@ -495,7 +495,7 @@ export const createGroupRouter = ({
       return response.status(400).json({ error: 'Invalid payment update payload.' })
     }
 
-    const existing = store.group.findPayment(trip.id, request.user.id, paymentId)
+    const existing = await store.group.findPayment(trip.id, request.user.id, paymentId)
     if (!existing) {
       return response.status(404).json({ error: 'Payment record was not found.' })
     }
@@ -503,7 +503,7 @@ export const createGroupRouter = ({
     const travellerId = request.body.travellerId !== undefined
       ? request.body.travellerId
       : existing.travellerId
-    if (typeof travellerId !== 'string' || !store.group.findTraveller(trip.id, request.user.id, travellerId)) {
+    if (typeof travellerId !== 'string' || !(await store.group.findTraveller(trip.id, request.user.id, travellerId))) {
       return response.status(400).json({ error: 'Select a valid traveller on this trip.' })
     }
 
@@ -529,7 +529,7 @@ export const createGroupRouter = ({
       : existing.category
     const notes = request.body.notes !== undefined ? cleanText(request.body.notes, 300) : existing.notes
 
-    const payment = store.group.updatePayment({
+    const payment = await store.group.updatePayment({
       id: paymentId,
       tripId: trip.id,
       userId: request.user.id,
@@ -545,26 +545,26 @@ export const createGroupRouter = ({
     response.set('Cache-Control', 'no-store')
     return response.json({
       payment: { ...payment, amountINR: paiseToRupees(payment.amountPaise) },
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 
-  router.delete('/payments/:paymentId', requireAuth, requireTrustedOriginAndCsrf, (request, response) => {
-    const trip = ensureOwnTrip(request, response, store)
+  router.delete('/payments/:paymentId', requireAuth, requireTrustedOriginAndCsrf, async (request, response) => {
+    const trip = await ensureOwnTrip(request, response, store)
     if (!trip) return undefined
     const { paymentId } = request.params
     if (!UUID_PATTERN.test(paymentId)) {
       return response.status(400).json({ error: 'Payment ID is invalid.' })
     }
 
-    if (!store.group.deletePayment(trip.id, request.user.id, paymentId)) {
+    if (!(await store.group.deletePayment(trip.id, request.user.id, paymentId))) {
       return response.status(404).json({ error: 'Payment record was not found.' })
     }
 
     response.set('Cache-Control', 'no-store')
     return response.json({
       deleted: true,
-      group: buildGroupPayload(store, request.user.id, trip),
+      group: await buildGroupPayload(store, request.user.id, trip),
     })
   })
 

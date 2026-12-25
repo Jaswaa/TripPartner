@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: trippartner
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci && npm run build && npm --prefix server ci
+    startCommand: npm --prefix server start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: COOKIE_SAME_SITE
+        value: lax
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-helium
+      - key: GEMINI_RECOMMENDATION_FALLBACK_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_ITINERARY_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_ITINERARY_FALLBACK_MODEL
+        value: gemini-helium
+      - key: GEMINI_ASSISTANT_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_ASSISTANT_FALLBACK_MODEL
+        value: gemini-helium

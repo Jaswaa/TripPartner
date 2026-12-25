@@ -14,12 +14,12 @@ export const createRequireAuth = ({ store, jwtSecret }) => async (request, respo
   }
 
   const now = new Date().toISOString()
-  const session = store.sessions.findActiveById(claims.sessionId, now)
+  const session = await store.sessions.findActiveById(claims.sessionId, now)
   if (!session || session.userId !== claims.userId) {
     return response.status(401).json({ error: 'Your session is no longer active. Please sign in again.' })
   }
 
-  const user = store.users.findById(claims.userId)
+  const user = await store.users.findById(claims.userId)
   if (!user) {
     return response.status(401).json({ error: 'Your account could not be found. Please sign in again.' })
   }

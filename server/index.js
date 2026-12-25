@@ -1,11 +1,36 @@
 import 'dotenv/config'
 import { createApp } from './app.js'
-import { createSqliteStore } from './db/sqlite.js'
+import { createStore } from './db/index.js'
 
 const port = Number(process.env.PORT) || 3001
-const store = createSqliteStore()
-const app = createApp({ store })
+const host = '0.0.0.0'
 
-app.listen(port, () => {
-  console.log(`TripPartner API listening at http://localhost:${port}`)
+const start = async () => {
+  const store = await createStore()
+  const app = createApp({ store })
+  const server = app.listen(port, host, () => {
+    console.log(`TripPartner API listening on port ${port} (db=${store.dialect})`)
+  })
+
+  const shutdown = (signal) => {
+    console.info(`Received ${signal}; shutting down gracefully.`)
+    server.close(async () => {
+      try {
+        await store.close()
+      } finally {
+        process.exit(0)
+      }
+    })
+  }
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'))
+  process.on('SIGINT', () => shutdown('SIGINT'))
+}
+
+start().catch((error) => {
+  console.error(
+    'Failed to start TripPartner server:',
+    error instanceof Error ? error.message : 'Unknown error',
+  )
+  process.exit(1)
 })

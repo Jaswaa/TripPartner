@@ -426,6 +426,11 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
         insertUser.run(user)
         return mapUser(findUserById.get(user.id))
       },
+      createWithSession: (user, session) => database.transaction(() => {
+        insertUser.run(user)
+        insertSession.run(session)
+        return mapUser(findUserById.get(user.id))
+      })(),
       findByEmail: (email) => mapUser(findUserByEmail.get(email)),
       findById: (id) => mapUser(findUserById.get(id)),
       updateProfile: (user) => {
