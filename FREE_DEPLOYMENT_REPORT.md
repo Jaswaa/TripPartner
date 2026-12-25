@@ -53,7 +53,7 @@
 | **Plan** | Free |
 | **Runtime** | Node (`>=22 <23`) |
 | **Region** | Singapore (closest free region to India) |
-| **Build Command** | `npm ci && npm run build && npm --prefix server ci` |
+| **Build Command** | `npm ci --include=dev && npm run build && npm --prefix server ci --omit=dev` |
 | **Start Command** | `npm --prefix server start` |
 | **Health Check Path** | `/api/health` |
 

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { createApp } from './app.js'
+import { createApp, defaultDistDir } from './app.js'
 import { createStore } from './db/index.js'
 import { createLibsqlStore } from './db/libsql.js'
 
@@ -237,4 +237,59 @@ test('libSQL adapter runs migrations idempotently and supports auth, trips, idem
   assert.equal(del.status, 204)
   const list = await client.req('GET', '/api/trips')
   assert.equal(list.data.trips.length, 0)
+})
+
+test('defaultDistDir resolves to the repository dist directory independent of cwd', async (t) => {
+  const expectedDist = resolve(fileURLToPath(new URL('..', import.meta.url)), 'dist')
+  assert.equal(defaultDistDir, expectedDist)
+
+  const indexPath = join(expectedDist, 'index.html')
+  if (!existsSync(indexPath)) return
+
+  const dir = mkdtempSync(join(tmpdir(), 'trippartner-dist-'))
+  const dbUrl = pathToFileURL(join(dir, 'test.db')).href
+  const store = await createStore({ tursoDatabaseUrl: dbUrl, nodeEnvironment: 'production' })
+  const app = createApp({
+    store,
+    jwtSecret: JWT_SECRET,
+    frontendOrigin: ORIGIN,
+    nodeEnvironment: 'production',
+    cookieSameSite: 'lax',
+    geminiApiKey: 'test-key',
+    serveStatic: true,
+  })
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+
+  t.after(async () => {
+    await new Promise((resolveStop, rejectStop) => server.close((err) => err ? rejectStop(err) : resolveStop()))
+    await store.close()
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    } catch {
+      // Windows may briefly retain a handle to the temp libSQL file after close.
+    }
+  })
+
+  const rootRes = await fetch(`${baseUrl}/`)
+  assert.equal(rootRes.status, 200)
+  assert.match(rootRes.headers.get('content-type') || '', /text\/html/i)
+  const html = await rootRes.text()
+  assert.match(html, /<div id="root">/i)
+
+  const assetMatch = html.match(/src="(\/assets\/[^"]+\.js)"/)
+  if (assetMatch) {
+    const assetRes = await fetch(`${baseUrl}${assetMatch[1]}`)
+    assert.equal(assetRes.status, 200)
+    assert.match(assetRes.headers.get('content-type') || '', /javascript/i)
+  }
+
+  const spaRes = await fetch(`${baseUrl}/my-trips/${randomUUID()}`)
+  assert.equal(spaRes.status, 200)
+  assert.match(await spaRes.text(), /<div id="root">/i)
+
+  const api404 = await fetch(`${baseUrl}/api/nonexistent`)
+  assert.equal(api404.status, 404)
+  assert.equal((await api404.json()).error, 'API endpoint not found.')
 })

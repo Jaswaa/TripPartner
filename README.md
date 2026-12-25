@@ -128,7 +128,7 @@ TripPartner supports unified single-service hosting where Express serves both th
    - Connect your GitHub repository (`https://github.com/Jaswaa/TripPartner`).
    - **Runtime:** Node 22 (`>=22 <23`)
    - **Plan:** Free
-   - **Build Command:** `npm ci && npm run build && npm --prefix server ci`
+   - **Build Command:** `npm ci --include=dev && npm run build && npm --prefix server ci --omit=dev`
    - **Start Command:** `npm --prefix server start`
    - **Health Check Path:** `/api/health`
 3. **Set Render environment variables (names only — never commit values):**

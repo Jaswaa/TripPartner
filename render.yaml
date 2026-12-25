@@ -4,7 +4,7 @@ services:
     runtime: node
     plan: free
     region: singapore
-    buildCommand: npm ci && npm run build && npm --prefix server ci
+    buildCommand: npm ci --include=dev && npm run build && npm --prefix server ci --omit=dev
     startCommand: npm --prefix server start
     healthCheckPath: /api/health
     envVars:

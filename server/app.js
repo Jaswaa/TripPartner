@@ -2,7 +2,7 @@ import cookieParser from 'cookie-parser'
 import cors from 'cors'
 import express from 'express'
 import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequireAuth } from './authMiddleware.js'
 import { createAuthRouter, createRequireTrustedOriginAndCsrf } from './routes/auth.js'
@@ -11,7 +11,8 @@ import { createItineraryRouter } from './routes/itinerary.js'
 import { createGroupRouter } from './routes/group.js'
 import { createTripsRouter } from './routes/trips.js'
 
-const defaultDistDir = fileURLToPath(new URL('../../dist', import.meta.url))
+const __dirname = dirname(fileURLToPath(import.meta.url))
+export const defaultDistDir = resolve(__dirname, '..', 'dist')
 
 export const createApp = ({
   store,
@@ -191,17 +192,23 @@ export const createApp = ({
     ))
   }, itineraryRouter)
 
+  // Preserve JSON 404 responses for unknown /api routes regardless of static hosting state
+  app.use('/api', (_request, response) => {
+    response.status(404).json({ error: 'API endpoint not found.' })
+  })
+
   // Unified production hosting: serve compiled React app & SPA fallback without touching /api/*
-  if (serveStatic && staticDistDir && existsSync(resolve(staticDistDir, 'index.html'))) {
+  if (serveStatic && staticDistDir) {
     const resolvedDist = resolve(staticDistDir)
     const indexHtml = resolve(resolvedDist, 'index.html')
-    app.use('/api', (_request, response) => {
-      response.status(404).json({ error: 'API endpoint not found.' })
-    })
-    app.use(express.static(resolvedDist, { index: false }))
-    app.get(/^(?!\/api(?:\/|$)).*/, (_request, response) => {
-      response.sendFile(indexHtml)
-    })
+    if (existsSync(indexHtml)) {
+      app.use(express.static(resolvedDist, { index: false }))
+      app.get(/^(?!\/api(?:\/|$)).*/, (_request, response) => {
+        response.sendFile(indexHtml)
+      })
+    } else {
+      console.warn(`Static frontend build not found at ${indexHtml}; SPA fallback disabled.`)
+    }
   }
 
   app.use((error, _request, response, _next) => {
