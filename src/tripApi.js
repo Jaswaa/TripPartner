@@ -8,6 +8,16 @@ export class TripApiError extends Error {
   }
 }
 
+const computeRequestTimeoutMs = (path, body) => {
+  if (path !== '/api/itinerary') return null
+  if (body?.mode === 'itinerary' || body?.mode === undefined) {
+    const days = Number(body?.days) || 1
+    if (days <= 5) return 115_000
+    return Math.min(255_000, Math.ceil(days / 5) * 65_000 + 20_000)
+  }
+  return 60_000
+}
+
 const request = async (path, {
   method = 'GET',
   body,
@@ -20,6 +30,21 @@ const request = async (path, {
   if (csrfToken) headers['X-CSRF-Token'] = csrfToken
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
 
+  const timeoutMs = computeRequestTimeoutMs(path, body)
+  let didTimeout = false
+  const timeoutController = timeoutMs ? new AbortController() : null
+  const onCallerAbort = () => timeoutController?.abort()
+  if (timeoutController && signal) {
+    if (signal.aborted) timeoutController.abort()
+    else signal.addEventListener('abort', onCallerAbort, { once: true })
+  }
+  const timerId = timeoutController
+    ? globalThis.setTimeout(() => {
+      didTimeout = true
+      timeoutController.abort()
+    }, timeoutMs)
+    : null
+
   let response
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
@@ -27,13 +52,25 @@ const request = async (path, {
       headers,
       credentials: 'include',
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      ...(signal ? { signal } : {}),
+      ...(timeoutController ? { signal: timeoutController.signal } : signal ? { signal } : {}),
     })
   } catch (error) {
+    if (didTimeout) {
+      const days = Number(body?.days) || 0
+      throw new TripApiError(
+        body?.mode === 'itinerary' && days > 5
+          ? `Generating a ${days}-day itinerary took longer than expected. Please retry in a moment, or plan a shorter trip for faster results.`
+          : 'The request took too long. Please try again in a moment.',
+        504,
+      )
+    }
     if (error.name === 'AbortError') throw error
     throw new TripApiError(
       'Could not connect to TripPartner. Check that the backend is running.',
     )
+  } finally {
+    if (timerId !== null) globalThis.clearTimeout(timerId)
+    if (timeoutController && signal) signal.removeEventListener('abort', onCallerAbort)
   }
 
   if (response.status === 204) return null

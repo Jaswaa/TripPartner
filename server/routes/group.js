@@ -9,6 +9,7 @@ import {
   PAYMENT_METHODS,
   rupeesToPaise,
 } from '../../shared/groupFinance.js'
+import { isSafeCategoryName, TRIP_LIMITS } from '../../shared/tripLimits.js'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
@@ -120,6 +121,14 @@ export const createGroupRouter = ({
 
     if (!name) {
       return response.status(400).json({ error: 'Enter a traveller name.' })
+    }
+    if (
+      typeof store.group.countTravellers === 'function'
+      && await store.group.countTravellers(trip.id, request.user.id) >= TRIP_LIMITS.MAX_GROUP_TRAVELLERS
+    ) {
+      return response.status(400).json({
+        error: `A trip can have at most ${TRIP_LIMITS.MAX_GROUP_TRAVELLERS} travellers.`,
+      })
     }
 
     const now = new Date().toISOString()
@@ -271,8 +280,21 @@ export const createGroupRouter = ({
     if (!title) {
       return response.status(400).json({ error: 'Enter an expense title.' })
     }
-    if (!category) {
-      return response.status(400).json({ error: 'Select or enter an expense category.' })
+    if (!isSafeCategoryName(category)) {
+      return response.status(400).json({ error: 'Select or enter a valid expense category.' })
+    }
+    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > TRIP_LIMITS.MAX_EXPENSE_INR * 100) {
+      return response.status(400).json({
+        error: `Expense amount must be between ₹0.01 and ₹${TRIP_LIMITS.MAX_EXPENSE_INR.toLocaleString('en-IN')}.`,
+      })
+    }
+    if (
+      typeof store.group.countExpenses === 'function'
+      && await store.group.countExpenses(trip.id, request.user.id) >= TRIP_LIMITS.MAX_GROUP_EXPENSES
+    ) {
+      return response.status(400).json({
+        error: `A trip can have at most ${TRIP_LIMITS.MAX_GROUP_EXPENSES} expenses.`,
+      })
     }
 
     const travellers = await store.group.listTravellers(trip.id, request.user.id)
@@ -349,8 +371,13 @@ export const createGroupRouter = ({
     if (!title) {
       return response.status(400).json({ error: 'Expense title cannot be empty.' })
     }
-    if (!category) {
-      return response.status(400).json({ error: 'Expense category cannot be empty.' })
+    if (!isSafeCategoryName(category)) {
+      return response.status(400).json({ error: 'Enter a valid expense category.' })
+    }
+    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > TRIP_LIMITS.MAX_EXPENSE_INR * 100) {
+      return response.status(400).json({
+        error: `Expense amount must be between ₹0.01 and ₹${TRIP_LIMITS.MAX_EXPENSE_INR.toLocaleString('en-IN')}.`,
+      })
     }
 
     const travellers = await store.group.listTravellers(trip.id, request.user.id)
@@ -450,8 +477,18 @@ export const createGroupRouter = ({
     }
 
     const amountPaise = rupeesToPaise(request.body.amountINR)
-    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
-      return response.status(400).json({ error: 'Payment amount must be greater than ₹0.' })
+    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > TRIP_LIMITS.MAX_PAYMENT_INR * 100) {
+      return response.status(400).json({
+        error: `Payment amount must be between ₹0.01 and ₹${TRIP_LIMITS.MAX_PAYMENT_INR.toLocaleString('en-IN')}.`,
+      })
+    }
+    if (
+      typeof store.group.countPayments === 'function'
+      && await store.group.countPayments(trip.id, request.user.id) >= TRIP_LIMITS.MAX_GROUP_PAYMENTS
+    ) {
+      return response.status(400).json({
+        error: `A trip can have at most ${TRIP_LIMITS.MAX_GROUP_PAYMENTS} payments.`,
+      })
     }
 
     const paymentDate = request.body.paymentDate || new Date().toISOString().slice(0, 10)
@@ -461,6 +498,9 @@ export const createGroupRouter = ({
 
     const paymentMethod = cleanText(request.body.paymentMethod, 40) || 'UPI'
     const category = request.body.category ? cleanText(request.body.category, 60) || null : null
+    if (category !== null && !isSafeCategoryName(category)) {
+      return response.status(400).json({ error: 'Select or enter a valid payment category.' })
+    }
     const notes = cleanText(request.body.notes, 300)
 
     const payment = await store.group.createPayment({
@@ -510,8 +550,10 @@ export const createGroupRouter = ({
     const amountPaise = request.body.amountINR !== undefined
       ? rupeesToPaise(request.body.amountINR)
       : existing.amountPaise
-    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
-      return response.status(400).json({ error: 'Payment amount must be greater than ₹0.' })
+    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > TRIP_LIMITS.MAX_PAYMENT_INR * 100) {
+      return response.status(400).json({
+        error: `Payment amount must be between ₹0.01 and ₹${TRIP_LIMITS.MAX_PAYMENT_INR.toLocaleString('en-IN')}.`,
+      })
     }
 
     const paymentDate = request.body.paymentDate !== undefined
@@ -527,6 +569,9 @@ export const createGroupRouter = ({
     const category = request.body.category !== undefined
       ? (request.body.category ? cleanText(request.body.category, 60) || null : null)
       : existing.category
+    if (category !== null && !isSafeCategoryName(category)) {
+      return response.status(400).json({ error: 'Select or enter a valid payment category.' })
+    }
     const notes = request.body.notes !== undefined ? cleanText(request.body.notes, 300) : existing.notes
 
     const payment = await store.group.updatePayment({

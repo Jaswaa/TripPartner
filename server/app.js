@@ -4,7 +4,8 @@ import express from 'express'
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createRequireAuth } from './authMiddleware.js'
+import { createOptionalAuth, createRequireAuth } from './authMiddleware.js'
+import { createSlidingWindowRateLimiter } from './rateLimit.js'
 import { createAuthRouter, createRequireTrustedOriginAndCsrf } from './routes/auth.js'
 import { createAssistantRouter } from './routes/assistant.js'
 import { createItineraryRouter } from './routes/itinerary.js'
@@ -31,6 +32,9 @@ export const createApp = ({
   assistantGeminiModel,
   assistantGeminiFallbackModel,
   assistantRateLimit,
+  itineraryRateLimit,
+  discoveryRateLimit,
+  authRateLimit,
   assistantGeminiRetrySleep,
   assistantGeminiRetryRandom,
   staticDistDir = defaultDistDir,
@@ -53,6 +57,7 @@ export const createApp = ({
     && Buffer.byteLength(jwtSecret, 'utf8') >= 32
     && Boolean(store)
   const requireAuth = createRequireAuth({ store, jwtSecret })
+  const optionalAuth = createOptionalAuth({ store, jwtSecret })
   const requireTrustedOriginAndCsrf = createRequireTrustedOriginAndCsrf({
     frontendOrigin,
     jwtSecret,
@@ -96,6 +101,27 @@ export const createApp = ({
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('X-Frame-Options', 'DENY')
     response.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+    response.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+    response.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups')
+    if (nodeEnvironment === 'production') {
+      response.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+    }
+    response.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com data:",
+        "img-src 'self' data: blob: https://upload.wikimedia.org https://thumb.wikimedia.org https://commons.wikimedia.org",
+        "connect-src 'self' https://en.wikipedia.org https://commons.wikimedia.org https://upload.wikimedia.org https://thumb.wikimedia.org",
+        "worker-src 'self' blob:",
+        "form-action 'self' https://accounts.google.com",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'",
+      ].join('; '),
+    )
     next()
   })
   app.use(cors({
@@ -108,7 +134,7 @@ export const createApp = ({
   app.use(express.json({ limit: '32kb' }))
 
   app.get('/api/health', (_request, response) => {
-    response.json({ status: 'ok', database: store?.dialect || 'sqlite' })
+    response.json({ status: 'ok' })
   })
 
   app.use('/api/auth', createAuthRouter({
@@ -116,12 +142,13 @@ export const createApp = ({
     jwtSecret,
     frontendOrigin,
     cookiePolicy,
+    authRateLimit,
   }))
 
   app.use('/api/assistant', (_request, response, next) => {
     if (!authConfigured) {
       return response.status(503).json({
-        error: 'Authentication is not configured. Set a strong JWT_SECRET in the server environment.',
+        error: 'Authentication service is temporarily unavailable.',
       })
     }
     return next()
@@ -130,7 +157,7 @@ export const createApp = ({
   app.use('/api/trips/:tripId/group', (_request, response, next) => {
     if (!authConfigured) {
       return response.status(503).json({
-        error: 'Authentication is not configured. Set a strong JWT_SECRET in the server environment.',
+        error: 'Authentication service is temporarily unavailable.',
       })
     }
     return next()
@@ -139,30 +166,35 @@ export const createApp = ({
   app.use('/api/trips', (_request, response, next) => {
     if (!authConfigured) {
       return response.status(503).json({
-        error: 'Authentication is not configured. Set a strong JWT_SECRET in the server environment.',
+        error: 'Authentication service is temporarily unavailable.',
       })
     }
     return next()
   }, tripsRouter)
 
-  const itineraryRateBuckets = new Map()
-  const ITINERARY_RATE_LIMIT = 30
-  const ITINERARY_RATE_WINDOW_MS = 60_000
-  const checkItineraryRateLimit = (request, response, next) => {
-    if (request.method !== 'POST') return next()
-    const key = request.user?.id ? `u:${request.user.id}` : `ip:${request.ip || 'unknown'}`
-    const now = Date.now()
-    const recent = (itineraryRateBuckets.get(key) ?? []).filter((ts) => now - ts < ITINERARY_RATE_WINDOW_MS)
-    if (recent.length >= ITINERARY_RATE_LIMIT) {
-      const retryAfterSec = Math.max(1, Math.ceil((ITINERARY_RATE_WINDOW_MS - (now - recent[0])) / 1000))
-      response.setHeader('Retry-After', String(retryAfterSec))
-      return response.status(429).json({
-        error: 'Too many planning requests. Please wait a moment and try again.',
-      })
-    }
-    recent.push(now)
-    itineraryRateBuckets.set(key, recent)
-    return next()
+  const checkItineraryUserLimit = createSlidingWindowRateLimiter({
+    maxRequests: itineraryRateLimit?.maxUserRequests ?? 6,
+    windowMs: itineraryRateLimit?.windowMs ?? 10 * 60_000,
+    maxEntries: itineraryRateLimit?.maxEntries ?? 10_000,
+  })
+  const checkItineraryIpLimit = createSlidingWindowRateLimiter({
+    maxRequests: itineraryRateLimit?.maxIpRequests ?? 30,
+    windowMs: itineraryRateLimit?.windowMs ?? 10 * 60_000,
+    maxEntries: itineraryRateLimit?.maxEntries ?? 10_000,
+  })
+  const checkDiscoveryUserLimit = createSlidingWindowRateLimiter({
+    maxRequests: discoveryRateLimit?.maxUserRequests ?? 20,
+    windowMs: discoveryRateLimit?.windowMs ?? 10 * 60_000,
+    maxEntries: discoveryRateLimit?.maxEntries ?? 10_000,
+  })
+  const checkDiscoveryIpLimit = createSlidingWindowRateLimiter({
+    maxRequests: discoveryRateLimit?.maxIpRequests ?? 40,
+    windowMs: discoveryRateLimit?.windowMs ?? 10 * 60_000,
+    maxEntries: discoveryRateLimit?.maxEntries ?? 10_000,
+  })
+  const rejectLimited = (response, retryAfterSec, message) => {
+    response.setHeader('Retry-After', String(retryAfterSec))
+    return response.status(429).json({ error: message })
   }
 
   app.use('/api/itinerary', (request, response, next) => {
@@ -175,20 +207,48 @@ export const createApp = ({
     })
 
     next()
-  }, checkItineraryRateLimit, (request, response, next) => {
+  }, (request, response, next) => {
+    if (request.method !== 'POST') return next()
     const mode = request.body?.mode ?? 'itinerary'
-    if (request.method !== 'POST' || mode !== 'itinerary') {
-      return next()
+
+    if (mode !== 'itinerary') {
+      if (!authConfigured) {
+        return response.status(503).json({
+          error: 'Authentication service is temporarily unavailable.',
+        })
+      }
+
+      return requireTrustedOriginAndCsrf(request, response, () => (
+        optionalAuth(request, response, () => {
+          const retryAfter = request.user?.id
+            ? checkDiscoveryUserLimit(`u:${request.user.id}`)
+            : checkDiscoveryIpLimit(`ip:${request.ip || 'unknown'}`)
+          if (retryAfter) {
+            return rejectLimited(response, retryAfter, 'Too many discovery requests. Please wait a moment and try again.')
+          }
+          return next()
+        })
+      ))
     }
 
     if (!authConfigured) {
       return response.status(503).json({
-        error: 'Authentication is not configured. Set a strong JWT_SECRET in the server environment.',
+        error: 'Authentication service is temporarily unavailable.',
       })
     }
 
     return requireAuth(request, response, () => (
-      requireTrustedOriginAndCsrf(request, response, next)
+      requireTrustedOriginAndCsrf(request, response, () => {
+        const userRetry = checkItineraryUserLimit(`u:${request.user.id}`)
+        if (userRetry) {
+          return rejectLimited(response, userRetry, 'Too many itinerary requests. Please wait a few minutes and try again.')
+        }
+        const ipRetry = checkItineraryIpLimit(`ip:${request.ip || 'unknown'}`)
+        if (ipRetry) {
+          return rejectLimited(response, ipRetry, 'Too many itinerary requests from this network. Please wait a few minutes and try again.')
+        }
+        return next()
+      })
     ))
   }, itineraryRouter)
 

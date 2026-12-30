@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { splitEqualPaise } from '../../shared/groupFinance.js'
+import { TRIP_LIMITS } from '../../shared/tripLimits.js'
 
 const migrationsDirectory = fileURLToPath(new URL('./migrations/', import.meta.url))
 const defaultDatabasePath = fileURLToPath(new URL('../data/trippartner.sqlite', import.meta.url))
@@ -166,6 +167,21 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
   const revokeSession = database.prepare(`
     UPDATE sessions SET revoked_at = ?
     WHERE id = ? AND revoked_at IS NULL
+  `)
+  const revokeAllSessionsForUser = database.prepare(`
+    UPDATE sessions SET revoked_at = ?
+    WHERE user_id = ? AND revoked_at IS NULL
+  `)
+  const deleteExpiredSessions = database.prepare(`
+    DELETE FROM sessions
+    WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)
+  `)
+  const insertRefreshHistory = database.prepare(`
+    INSERT OR IGNORE INTO session_refresh_history (token_hash, session_id, rotated_at)
+    VALUES (@oldHash, @sessionId, @rotatedAt)
+  `)
+  const findRefreshHistory = database.prepare(`
+    SELECT session_id FROM session_refresh_history WHERE token_hash = ?
   `)
   const insertTrip = database.prepare(`
     INSERT INTO trips (
@@ -437,6 +453,10 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
         const result = updateUser.run(user)
         return result.changes === 1 ? mapUser(findUserById.get(user.id)) : null
       },
+      updatePassword: ({ id, passwordHash, updatedAt }) => (
+        database.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+          .run(passwordHash, updatedAt, id).changes === 1
+      ),
     },
     sessions: {
       create: (session) => {
@@ -445,11 +465,17 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
       },
       findById: (id) => mapSession(findSessionById.get(id)),
       findByRefreshTokenHash: (hash) => mapSession(findSessionByRefreshHash.get(hash)),
+      findRefreshHistorySessionId: (hash) => findRefreshHistory.get(hash)?.session_id ?? null,
       findActiveById: (id, now) => mapSession(findActiveSessionById.get(id, now)),
-      rotateRefreshToken: ({ id, oldHash, newHash, expiresAt, now }) => (
-        rotateSession.run({ id, oldHash, newHash, expiresAt, now }).changes === 1
-      ),
+      rotateRefreshToken: ({ id, oldHash, newHash, expiresAt, now }) => database.transaction(() => {
+        const result = rotateSession.run({ id, oldHash, newHash, expiresAt, now })
+        if (result.changes !== 1) return false
+        insertRefreshHistory.run({ oldHash, sessionId: id, rotatedAt: now })
+        return true
+      })(),
       revoke: (id, now) => revokeSession.run(now, id).changes === 1,
+      revokeAllForUser: (userId, now) => revokeAllSessionsForUser.run(now, userId).changes,
+      deleteExpired: (now) => deleteExpiredSessions.run(now, now).changes,
     },
     trips: {
       create: (trip) => {
@@ -532,11 +558,20 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
     },
     group: {
       listTravellers: (tripId, userId) => listTravellersStmt.all({ tripId, userId }).map(mapTraveller),
+      countTravellers: (tripId, userId) => database.prepare(
+        'SELECT COUNT(*) AS count FROM trip_travellers WHERE trip_id = ? AND user_id = ?',
+      ).get(tripId, userId).count,
+      countExpenses: (tripId, userId) => database.prepare(
+        'SELECT COUNT(*) AS count FROM trip_expenses WHERE trip_id = ? AND user_id = ?',
+      ).get(tripId, userId).count,
+      countPayments: (tripId, userId) => database.prepare(
+        'SELECT COUNT(*) AS count FROM trip_payments WHERE trip_id = ? AND user_id = ?',
+      ).get(tripId, userId).count,
       findTraveller: (tripId, userId, id) => mapTraveller(findTravellerStmt.get({ tripId, userId, id })),
       ensureInitialTravellers: ({ tripId, userId, count, now }) => database.transaction(() => {
         const existing = listTravellersStmt.all({ tripId, userId })
         if (existing.length > 0) return existing.map(mapTraveller)
-        const total = Math.max(1, Number(count) || 1)
+        const total = Math.min(TRIP_LIMITS.MAX_TRAVELLERS, Math.max(1, Number(count) || 1))
         for (let i = 0; i < total; i += 1) {
           insertTravellerStmt.run({
             id: randomUUID(),

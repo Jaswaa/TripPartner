@@ -722,7 +722,7 @@ function ItineraryResultsPage({
                 <div className="rounded-3xl border border-[#334155] bg-[#172337] p-5 shadow-lg shadow-black/20">
                   <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#38BDF8]">Trip snapshot</p>
                   <p className="mt-2 font-display text-lg font-bold text-[#F1F5F9]">
-                    {departureLocation} <span className="text-[#FF9F43]">→</span> {destination}
+                    {normalizeCityDisplayName(departureLocation)} <span className="text-[#FF9F43]">→</span> {destination}
                   </p>
                   <dl className="mt-4 space-y-2.5 border-t border-[#334155]/70 pt-4 text-sm">
                     <div className="flex items-center justify-between gap-2">
@@ -931,7 +931,7 @@ function ItineraryResultsPage({
                         </span>
                         <div>
                           <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#94A3B8]">Departure</p>
-                          <p className="font-display text-lg font-bold text-[#F1F5F9]">{departureLocation}</p>
+                          <p className="font-display text-lg font-bold text-[#F1F5F9]">{normalizeCityDisplayName(departureLocation)}</p>
                         </div>
                       </div>
 

@@ -9,7 +9,7 @@ export default function ProfilePage() {
   const { user, signOut, updateProfile } = useAuth()
   const navigate = useNavigate()
   const [name, setName] = useState(user.name)
-  const [email, setEmail] = useState(user.email)
+  const email = user.email
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -21,9 +21,8 @@ export default function ProfilePage() {
     setSubmitting(true)
 
     try {
-      const updatedUser = await updateProfile({ name, email })
+      const updatedUser = await updateProfile({ name })
       setName(updatedUser.name)
-      setEmail(updatedUser.email)
       setMessage('Your profile has been updated.')
     } catch (requestError) {
       setError(requestError.message)
@@ -94,13 +93,15 @@ export default function ProfilePage() {
             id="profile-email"
             type="email"
             autoComplete="email"
-            maxLength={254}
-            required
             value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            className="h-12 w-full rounded-xl border border-[#334155] bg-[#0B1120] px-4 text-[#F1F5F9]
-            outline-none transition focus:border-[#FF9F43] focus:ring-4 focus:ring-[#FF9F43]/15"
+            readOnly
+            aria-readonly="true"
+            className="h-12 w-full cursor-not-allowed rounded-xl border border-[#334155]/70 bg-[#0B1120]/60 px-4 text-[#94A3B8]
+            outline-none"
           />
+          <p className="mt-1.5 text-xs text-[#94A3B8]">
+            Email changes are temporarily disabled until email verification is enabled.
+          </p>
         </div>
         <button
           type="submit"

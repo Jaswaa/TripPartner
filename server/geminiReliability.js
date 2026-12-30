@@ -65,7 +65,7 @@ export const getGeminiFailureReason = (error) => {
 
   if (
     status === 408
-    || hasErrorName(error, new Set(['RequestTimeoutError', 'TimeoutError']))
+    || hasErrorName(error, new Set(['RequestTimeoutError', 'TimeoutError', 'APIConnectionTimeoutError']))
     || hasErrorCode(error, new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT']))
   ) {
     return 'timeout'
@@ -76,7 +76,7 @@ export const getGeminiFailureReason = (error) => {
   }
 
   if (
-    hasErrorName(error, new Set(['ConnectionError']))
+    hasErrorName(error, new Set(['ConnectionError', 'APIConnectionError']))
     || hasErrorCode(error, NETWORK_ERROR_CODES)
   ) {
     return 'network_error'
@@ -91,7 +91,13 @@ export const isRetryableGeminiError = (error) => {
   return status === 408
     || status === 429
     || (status >= 500 && status <= 599)
-    || hasErrorName(error, new Set(['RequestTimeoutError', 'TimeoutError', 'ConnectionError']))
+    || hasErrorName(error, new Set([
+      'RequestTimeoutError',
+      'TimeoutError',
+      'ConnectionError',
+      'APIConnectionError',
+      'APIConnectionTimeoutError',
+    ]))
     || hasErrorCode(error, NETWORK_ERROR_CODES)
     || hasErrorCode(error, TRANSIENT_API_CODES)
 }
@@ -139,6 +145,7 @@ export const requestGeminiWithFallback = async ({
   shouldRetry = isRetryableGeminiError,
   shouldFallback = canFallbackAfterGeminiError,
   getRetryReason = getGeminiFailureReason,
+  shouldContinue = () => true,
   onAttempt = () => {},
   onRetry = () => {},
 }) => {
@@ -178,7 +185,7 @@ export const requestGeminiWithFallback = async ({
     }
   } catch (error) {
     primaryError = error
-    if (!shouldRetry(error)) {
+    if (!shouldRetry(error) || !shouldContinue(error, primaryModel, attempts)) {
       fail(error)
     }
   }
@@ -197,6 +204,7 @@ export const requestGeminiWithFallback = async ({
       !shouldRetry(error)
       || !shouldFallback(error)
       || fallbackModel === primaryModel
+      || !shouldContinue(error, fallbackModel, attempts)
     ) {
       fail(error)
     }

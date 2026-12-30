@@ -230,7 +230,7 @@ export const buildGroupDashboard = ({
       isActive: Boolean(traveller.isActive),
       owedPaise: 0,
       paidPaise: 0,
-      byCategory: {},
+      byCategory: Object.create(null),
     })
   }
 
@@ -262,7 +262,7 @@ export const buildGroupDashboard = ({
       const summary = travellerMap.get(share.travellerId)
       if (!summary) continue
       summary.owedPaise += sharePaise
-      if (!summary.byCategory[cat.category]) {
+      if (!Object.hasOwn(summary.byCategory, cat.category)) {
         summary.byCategory[cat.category] = { owedPaise: 0, paidPaise: 0 }
       }
       summary.byCategory[cat.category].owedPaise += sharePaise
@@ -284,7 +284,7 @@ export const buildGroupDashboard = ({
       cat.totalPaidPaise += payPaise
       cat.paymentCount += 1
       if (summary) {
-        if (!summary.byCategory[cat.category]) {
+        if (!Object.hasOwn(summary.byCategory, cat.category)) {
           summary.byCategory[cat.category] = { owedPaise: 0, paidPaise: 0 }
         }
         summary.byCategory[cat.category].paidPaise += payPaise

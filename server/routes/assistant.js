@@ -6,6 +6,7 @@ import {
   getGeminiFailureReason,
   requestGeminiWithFallback,
 } from '../geminiReliability.js'
+import { createSlidingWindowRateLimiter } from '../rateLimit.js'
 
 const CHAT_MESSAGE_MAX_LENGTH = 2_000
 const HISTORY_MESSAGE_MAX_LENGTH = 1_600
@@ -147,31 +148,8 @@ const buildTripContext = (trip) => {
 const createRateLimiter = ({
   maxRequests = CHAT_RATE_LIMIT,
   windowMs = CHAT_RATE_WINDOW_MS,
-} = {}) => {
-  const requestsByUser = new Map()
-  let lastCleanupAt = 0
-
-  return (userId, now = Date.now()) => {
-    if (now - lastCleanupAt >= windowMs) {
-      for (const [key, timestamps] of requestsByUser) {
-        if (timestamps.every((timestamp) => now - timestamp >= windowMs)) {
-          requestsByUser.delete(key)
-        }
-      }
-      lastCleanupAt = now
-    }
-
-    const recentRequests = (requestsByUser.get(userId) ?? [])
-      .filter((timestamp) => now - timestamp < windowMs)
-    if (recentRequests.length >= maxRequests) {
-      return Math.max(1, Math.ceil((windowMs - (now - recentRequests[0])) / 1_000))
-    }
-
-    recentRequests.push(now)
-    requestsByUser.set(userId, recentRequests)
-    return 0
-  }
-}
+  maxEntries = 10_000,
+} = {}) => createSlidingWindowRateLimiter({ maxRequests, windowMs, maxEntries })
 
 const validateRequest = (body) => {
   if (!isObject(body)) return 'Request must be a JSON object.'

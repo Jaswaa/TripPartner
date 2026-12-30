@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { splitEqualPaise } from '../../shared/groupFinance.js'
+import { TRIP_LIMITS } from '../../shared/tripLimits.js'
 
 const migrationsDirectory = fileURLToPath(new URL('./migrations/', import.meta.url))
 
@@ -233,6 +234,13 @@ const buildRepositories = (exec, runInTx) => {
         )
         return result.rowsAffected === 1 ? mapUser(await findUserById(user.id)) : null
       },
+      updatePassword: async ({ id, passwordHash, updatedAt }) => {
+        const result = await run(
+          'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?',
+          [passwordHash, updatedAt, id],
+        )
+        return result.rowsAffected === 1
+      },
     },
     sessions: {
       create: async (session) => {
@@ -247,27 +255,50 @@ const buildRepositories = (exec, runInTx) => {
       findByRefreshTokenHash: async (hash) => mapSession(
         await getOne('SELECT * FROM sessions WHERE refresh_token_hash = ?', [hash]),
       ),
+      findRefreshHistorySessionId: async (hash) => (
+        (await getOne('SELECT session_id FROM session_refresh_history WHERE token_hash = ?', [hash]))?.session_id ?? null
+      ),
       findActiveById: async (id, now) => mapSession(
         await getOne(
           'SELECT * FROM sessions WHERE id = ? AND revoked_at IS NULL AND expires_at > ?',
           [id, now],
         ),
       ),
-      rotateRefreshToken: async ({ id, oldHash, newHash, expiresAt, now }) => {
-        const result = await run(
-          `UPDATE sessions
-           SET refresh_token_hash = ?, expires_at = ?
-           WHERE id = ? AND refresh_token_hash = ? AND revoked_at IS NULL AND expires_at > ?`,
-          [newHash, expiresAt, id, oldHash, now],
-        )
-        return result.rowsAffected === 1
-      },
+      rotateRefreshToken: async ({ id, oldHash, newHash, expiresAt, now }) => runInTx(async (tx) => {
+        const result = await tx.execute({
+          sql: `UPDATE sessions
+                SET refresh_token_hash = ?, expires_at = ?
+                WHERE id = ? AND refresh_token_hash = ? AND revoked_at IS NULL AND expires_at > ?`,
+          args: [newHash, expiresAt, id, oldHash, now],
+        })
+        if (result.rowsAffected !== 1) return false
+        await tx.execute({
+          sql: `INSERT OR IGNORE INTO session_refresh_history (token_hash, session_id, rotated_at)
+                VALUES (?, ?, ?)`,
+          args: [oldHash, id, now],
+        })
+        return true
+      }),
       revoke: async (id, now) => {
         const result = await run(
           'UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
           [now, id],
         )
         return result.rowsAffected === 1
+      },
+      revokeAllForUser: async (userId, now) => {
+        const result = await run(
+          'UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
+          [now, userId],
+        )
+        return result.rowsAffected ?? 0
+      },
+      deleteExpired: async (now) => {
+        const result = await run(
+          'DELETE FROM sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)',
+          [now, now],
+        )
+        return result.rowsAffected ?? 0
       },
     },
     trips: {
@@ -380,6 +411,24 @@ const buildRepositories = (exec, runInTx) => {
           [tripId, userId],
         )
       ).map(mapTraveller),
+      countTravellers: async (tripId, userId) => Number(
+        (await getOne(
+          'SELECT COUNT(*) AS count FROM trip_travellers WHERE trip_id = ? AND user_id = ?',
+          [tripId, userId],
+        ))?.count ?? 0,
+      ),
+      countExpenses: async (tripId, userId) => Number(
+        (await getOne(
+          'SELECT COUNT(*) AS count FROM trip_expenses WHERE trip_id = ? AND user_id = ?',
+          [tripId, userId],
+        ))?.count ?? 0,
+      ),
+      countPayments: async (tripId, userId) => Number(
+        (await getOne(
+          'SELECT COUNT(*) AS count FROM trip_payments WHERE trip_id = ? AND user_id = ?',
+          [tripId, userId],
+        ))?.count ?? 0,
+      ),
       findTraveller: async (tripId, userId, id) => mapTraveller(await findTravellerRow(id, tripId, userId)),
       ensureInitialTravellers: async ({ tripId, userId, count, now }) => runInTx(async (tx) => {
         const existing = (await tx.execute({
@@ -389,7 +438,7 @@ const buildRepositories = (exec, runInTx) => {
           args: [tripId, userId],
         })).rows
         if (existing.length > 0) return existing.map(mapTraveller)
-        const total = Math.max(1, Number(count) || 1)
+        const total = Math.min(TRIP_LIMITS.MAX_TRAVELLERS, Math.max(1, Number(count) || 1))
         for (let i = 0; i < total; i += 1) {
           await tx.execute({
             sql: `INSERT INTO trip_travellers (

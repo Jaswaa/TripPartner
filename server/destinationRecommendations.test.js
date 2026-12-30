@@ -50,23 +50,60 @@ const startServer = async (context, {
   return `http://127.0.0.1:${port}`
 }
 
-const requestRecommendations = (url, overrides = {}) => fetch(`${url}/api/itinerary`, {
-  method: 'POST',
-  headers: {
+const getAuthHeaders = async (url, { authenticated = true } = {}) => {
+  const csrfRes = await fetch(`${url}/api/auth/csrf`, {
+    headers: { Origin: FRONTEND_ORIGIN },
+  })
+  const csrfJson = await csrfRes.json()
+  let cookie = csrfRes.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ')
+  let csrfToken = csrfJson.csrfToken
+
+  if (authenticated) {
+    const regRes = await fetch(`${url}/api/auth/register`, {
+      method: 'POST',
+      headers: {
+        Origin: FRONTEND_ORIGIN,
+        Cookie: cookie,
+        'X-CSRF-Token': csrfToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'Discovery User',
+        email: `discovery-${Math.random().toString(36).slice(2, 10)}@example.invalid`,
+        password: 'StrongPassword#2026',
+      }),
+    })
+    assert.equal(regRes.status, 201)
+    const regJson = await regRes.json()
+    cookie = regRes.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ') || cookie
+    csrfToken = regJson.csrfToken || csrfToken
+  }
+
+  return {
     Origin: FRONTEND_ORIGIN,
+    Cookie: cookie,
+    'X-CSRF-Token': csrfToken,
     'Content-Type': 'application/json',
-  },
-  body: JSON.stringify({
-    mode: 'recommendations',
-    departureLocation: 'Chennai',
-    selectedState: 'Tamil Nadu',
-    travellers: 5,
-    days: 3,
-    budget: 60_000,
-    budgetType: 'person',
-    ...overrides,
-  }),
-})
+  }
+}
+
+const requestRecommendations = async (url, overrides = {}, { authenticated = true } = {}) => {
+  const headers = await getAuthHeaders(url, { authenticated })
+  return fetch(`${url}/api/itinerary`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      mode: 'recommendations',
+      departureLocation: 'Chennai',
+      selectedState: 'Tamil Nadu',
+      travellers: 5,
+      days: 3,
+      budget: 60_000,
+      budgetType: 'person',
+      ...overrides,
+    }),
+  })
+}
 
 test('curated catalogue includes recognized destinations for every Indian state and union territory', () => {
   for (const state of INDIAN_STATES) {

@@ -15,6 +15,7 @@ import {
   REFRESH_TOKEN_TTL_MS,
 } from '../auth/tokens.js'
 import { createRequireAuth } from '../authMiddleware.js'
+import { createSlidingWindowRateLimiter } from '../rateLimit.js'
 
 const ACCESS_COOKIE = 'trip_access'
 const REFRESH_COOKIE = 'trip_refresh'
@@ -25,31 +26,19 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const MIN_PASSWORD_LENGTH = 12
 const MAX_PASSWORD_LENGTH = 128
 const MAX_NAME_LENGTH = 80
-const AUTH_RATE_LIMIT_MAX = 25
+const AUTH_RATE_LIMIT_MAX = 40
 const AUTH_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000
+const LOGIN_ACCOUNT_RATE_LIMIT_MAX = 10
+const REGISTER_RATE_LIMIT_MAX = 20
+const REFRESH_RATE_LIMIT_MAX = 100
+const LOGOUT_RATE_LIMIT_MAX = 60
+const PROFILE_RATE_LIMIT_MAX = 20
 
 const createAuthRateLimiter = ({
   maxRequests = AUTH_RATE_LIMIT_MAX,
   windowMs = AUTH_RATE_LIMIT_WINDOW_MS,
-} = {}) => {
-  const buckets = new Map()
-  let lastCleanup = 0
-  return (key, now = Date.now()) => {
-    if (now - lastCleanup >= windowMs) {
-      for (const [k, timestamps] of buckets) {
-        if (timestamps.every((ts) => now - ts >= windowMs)) buckets.delete(k)
-      }
-      lastCleanup = now
-    }
-    const recent = (buckets.get(key) ?? []).filter((ts) => now - ts < windowMs)
-    if (recent.length >= maxRequests) {
-      return Math.max(1, Math.ceil((windowMs - (now - recent[0])) / 1000))
-    }
-    recent.push(now)
-    buckets.set(key, recent)
-    return 0
-  }
-}
+  maxEntries = 10_000,
+} = {}) => createSlidingWindowRateLimiter({ maxRequests, windowMs, maxEntries })
 
 export const createRequireTrustedOriginAndCsrf = ({ frontendOrigin, jwtSecret }) => (
   (request, response, next) => {
@@ -200,14 +189,35 @@ export const createAuthRouter = ({
 }) => {
   const router = Router()
   const checkAuthRateLimit = createAuthRateLimiter(authRateLimit)
-  const applyAuthRateLimit = (scope) => (request, response, next) => {
-    const retryAfter = checkAuthRateLimit(`${scope}:${request.ip || 'unknown'}`)
-    if (retryAfter) {
-      response.set('Retry-After', String(retryAfter))
-      return response.status(429).json({
-        error: 'Too many authentication attempts. Please wait a moment and try again.',
-      })
-    }
+  const checkRegisterRateLimit = createAuthRateLimiter({
+    maxRequests: authRateLimit?.registerMaxRequests ?? REGISTER_RATE_LIMIT_MAX,
+    windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+  })
+  const checkLoginAccountRateLimit = createAuthRateLimiter({
+    maxRequests: authRateLimit?.loginAccountMaxRequests ?? LOGIN_ACCOUNT_RATE_LIMIT_MAX,
+    windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+  })
+  const checkRefreshRateLimit = createAuthRateLimiter({
+    maxRequests: authRateLimit?.refreshMaxRequests ?? REFRESH_RATE_LIMIT_MAX,
+    windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+  })
+  const checkLogoutRateLimit = createAuthRateLimiter({
+    maxRequests: authRateLimit?.logoutMaxRequests ?? LOGOUT_RATE_LIMIT_MAX,
+    windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+  })
+  const checkProfileRateLimit = createAuthRateLimiter({
+    maxRequests: authRateLimit?.profileMaxRequests ?? PROFILE_RATE_LIMIT_MAX,
+    windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+  })
+  const sendRateLimited = (response, retryAfter) => {
+    response.set('Retry-After', String(retryAfter))
+    return response.status(429).json({
+      error: 'Too many authentication attempts. Please wait a moment and try again.',
+    })
+  }
+  const applyAuthRateLimit = (scope, limiter = checkAuthRateLimit) => (request, response, next) => {
+    const retryAfter = limiter(`${scope}:${request.ip || 'unknown'}`)
+    if (retryAfter) return sendRateLimited(response, retryAfter)
     return next()
   }
   const authConfigured = typeof jwtSecret === 'string'
@@ -217,7 +227,7 @@ export const createAuthRouter = ({
   const requireConfiguration = (_request, response, next) => {
     if (!authConfigured) {
       return response.status(503).json({
-        error: 'Authentication is not configured. Set a strong JWT_SECRET in the server environment.',
+        error: 'Authentication service is temporarily unavailable.',
       })
     }
     return next()
@@ -246,7 +256,7 @@ export const createAuthRouter = ({
     '/register',
     requireConfiguration,
     requireTrustedOriginAndCsrf,
-    applyAuthRateLimit('register'),
+    applyAuthRateLimit('register', checkRegisterRateLimit),
     async (request, response) => {
       if (!isObjectBody(request.body)) {
         return response.status(400).json({ error: 'Enter your name, email, and password.' })
@@ -265,8 +275,7 @@ export const createAuthRouter = ({
 
       if (await store.users.findByEmail(email)) {
         return response.status(409).json({
-          error: 'An account with this email already exists. Sign in instead.',
-          details: { email: 'This email is already registered.' },
+          error: 'Unable to create an account with these details. If you already have an account, sign in instead.',
         })
       }
 
@@ -291,8 +300,7 @@ export const createAuthRouter = ({
       } catch (error) {
         if (isDuplicateEmailError(error)) {
           return response.status(409).json({
-            error: 'An account with this email already exists. Sign in instead.',
-            details: { email: 'This email is already registered.' },
+            error: 'Unable to create an account with these details. If you already have an account, sign in instead.',
           })
         }
         throw error
@@ -322,6 +330,11 @@ export const createAuthRouter = ({
         })
       }
 
+      const accountRetryAfter = checkLoginAccountRateLimit(`acct:${email}`)
+      if (accountRetryAfter) {
+        return sendRateLimited(response, accountRetryAfter)
+      }
+
       const user = await store.users.findByEmail(email)
       const passwordHash = user?.passwordHash ?? await getDummyPasswordHash()
       const passwordMatches = await verifyPassword(password, passwordHash)
@@ -341,6 +354,7 @@ export const createAuthRouter = ({
     '/refresh',
     requireConfiguration,
     requireTrustedOriginAndCsrf,
+    applyAuthRateLimit('refresh', checkRefreshRateLimit),
     async (request, response) => {
       const refreshToken = request.cookies?.[REFRESH_COOKIE]
       if (typeof refreshToken !== 'string') {
@@ -351,9 +365,19 @@ export const createAuthRouter = ({
       const oldHash = hashRefreshToken(refreshToken)
       const session = await store.sessions.findByRefreshTokenHash(oldHash)
       const now = new Date()
+      if (!session) {
+        const reusedSessionId = typeof store.sessions.findRefreshHistorySessionId === 'function'
+          ? await store.sessions.findRefreshHistorySessionId(oldHash)
+          : null
+        if (reusedSessionId) {
+          await store.sessions.revoke(reusedSessionId, now.toISOString())
+          console.warn('Refresh token reuse detected; revoked session.', { sessionId: reusedSessionId })
+        }
+        clearSessionCookies(response, cookiePolicy)
+        return response.status(401).json({ error: 'Your session has expired. Please sign in again.' })
+      }
       if (
-        !session
-        || session.revokedAt
+        session.revokedAt
         || session.expiresAt <= now.toISOString()
       ) {
         clearSessionCookies(response, cookiePolicy)
@@ -400,6 +424,7 @@ export const createAuthRouter = ({
     '/logout',
     requireConfiguration,
     requireTrustedOriginAndCsrf,
+    applyAuthRateLimit('logout', checkLogoutRateLimit),
     async (request, response) => {
       const refreshToken = request.cookies?.[REFRESH_COOKIE]
       let session = typeof refreshToken === 'string'
@@ -430,6 +455,69 @@ export const createAuthRouter = ({
     },
   )
 
+  router.post(
+    '/logout-all',
+    requireConfiguration,
+    requireAuth,
+    requireTrustedOriginAndCsrf,
+    applyAuthRateLimit('logout-all', checkLogoutRateLimit),
+    async (request, response) => {
+      if (typeof store.sessions.revokeAllForUser === 'function') {
+        await store.sessions.revokeAllForUser(request.user.id, new Date().toISOString())
+      } else {
+        await store.sessions.revoke(request.sessionId, new Date().toISOString())
+      }
+      clearSessionCookies(response, cookiePolicy)
+      const csrfToken = createCsrfToken(jwtSecret)
+      setCsrfCookie(response, csrfToken, cookiePolicy)
+      response.set('Cache-Control', 'no-store')
+      return response.json({ message: 'You have been signed out from all devices.', csrfToken })
+    },
+  )
+
+  router.post(
+    '/change-password',
+    requireConfiguration,
+    requireAuth,
+    requireTrustedOriginAndCsrf,
+    async (request, response) => {
+      const retryAfter = checkProfileRateLimit(`pwd:${request.user.id}`)
+      if (retryAfter) return sendRateLimited(response, retryAfter)
+
+      if (!isObjectBody(request.body)) {
+        return response.status(400).json({ error: 'Provide your current and new passwords.' })
+      }
+      const currentPassword = typeof request.body.currentPassword === 'string' ? request.body.currentPassword : ''
+      const newPassword = typeof request.body.newPassword === 'string' ? request.body.newPassword : ''
+      if (!currentPassword) {
+        return response.status(400).json({ error: 'Enter your current password.' })
+      }
+      if (newPassword.length < MIN_PASSWORD_LENGTH || Array.from(newPassword).length > MAX_PASSWORD_LENGTH) {
+        return response.status(400).json({
+          error: `New password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`,
+        })
+      }
+
+      const currentUser = await store.users.findById(request.user.id)
+      const passwordMatches = currentUser && await verifyPassword(currentPassword, currentUser.passwordHash)
+      if (!passwordMatches) {
+        return response.status(401).json({ error: 'Current password is incorrect.' })
+      }
+
+      const now = new Date().toISOString()
+      const newHash = await hashPassword(newPassword)
+      await store.users.updatePassword({ id: currentUser.id, passwordHash: newHash, updatedAt: now })
+      if (typeof store.sessions.revokeAllForUser === 'function') {
+        await store.sessions.revokeAllForUser(currentUser.id, now)
+      }
+      const { session, tokens } = await createSession({ user: currentUser, jwtSecret })
+      await store.sessions.create(session)
+      const csrfToken = writeAuthCookies(response, tokens)
+      response.set('Cache-Control', 'no-store')
+      return response.json({ message: 'Your password has been updated.', csrfToken })
+    },
+  )
+
   router.get('/me', requireConfiguration, requireAuth, async (request, response) => {
     const user = await store.users.findById(request.user.id)
     response.set('Cache-Control', 'no-store')
@@ -442,6 +530,9 @@ export const createAuthRouter = ({
     requireAuth,
     requireTrustedOriginAndCsrf,
     async (request, response) => {
+      const retryAfter = checkProfileRateLimit(`me:${request.user.id}`)
+      if (retryAfter) return sendRateLimited(response, retryAfter)
+
       if (!isObjectBody(request.body)) {
         return response.status(400).json({ error: 'Enter valid profile details.' })
       }
@@ -452,7 +543,7 @@ export const createAuthRouter = ({
         || inputKeys.some((key) => !['name', 'email'].includes(key))
       ) {
         return response.status(400).json({
-          error: 'Update only your name or email address.',
+          error: 'Update only your name.',
         })
       }
 
@@ -461,17 +552,19 @@ export const createAuthRouter = ({
         && typeof request.body.name === 'string'
         ? request.body.name.trim()
         : currentUser.name
-      const email = Object.hasOwn(request.body, 'email')
+      const requestedEmail = Object.hasOwn(request.body, 'email')
         && typeof request.body.email === 'string'
         ? normalizeEmail(request.body.email)
         : currentUser.email
+      if (requestedEmail !== currentUser.email) {
+        return response.status(403).json({
+          error: 'Email changes are temporarily disabled until email verification is enabled.',
+        })
+      }
       const errors = {}
 
       if (!name || Array.from(name).length > MAX_NAME_LENGTH) {
         errors.name = `Enter a name of 1 to ${MAX_NAME_LENGTH} characters.`
-      }
-      if (!email || email.length > 254 || !EMAIL_PATTERN.test(email)) {
-        errors.email = 'Enter a valid email address.'
       }
       if (Object.keys(errors).length > 0) {
         return response.status(400).json({
@@ -480,32 +573,14 @@ export const createAuthRouter = ({
         })
       }
 
-      const existingUser = await store.users.findByEmail(email)
-      if (existingUser && existingUser.id !== currentUser.id) {
-        return response.status(409).json({
-          error: 'An account with this email already exists.',
-          details: { email: 'This email is already registered.' },
-        })
-      }
+      const user = await store.users.updateProfile({
+        id: currentUser.id,
+        name,
+        email: currentUser.email,
+        updatedAt: new Date().toISOString(),
+      })
 
-      let user
-      try {
-        user = await store.users.updateProfile({
-          id: currentUser.id,
-          name,
-          email,
-          updatedAt: new Date().toISOString(),
-        })
-      } catch (error) {
-        if (isDuplicateEmailError(error)) {
-          return response.status(409).json({
-            error: 'An account with this email already exists.',
-            details: { email: 'This email is already registered.' },
-          })
-        }
-        throw error
-      }
-
+      response.set('Cache-Control', 'no-store')
       return response.json({ user: publicUser(user) })
     },
   )

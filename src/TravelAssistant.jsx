@@ -3,6 +3,7 @@ import { Compass, Send, Sparkles, X } from 'lucide-react'
 import { postAssistantMessage } from './tripApi.js'
 import { useAuth } from './auth/useAuth.js'
 import { StatusNotice } from './components/ui/Primitives.jsx'
+import { normalizeCityDisplayName } from '../shared/circuitPlanner.js'
 
 const MAX_HISTORY_MESSAGES = 10
 const SUGGESTIONS = [
@@ -160,7 +161,7 @@ function TravelAssistant({
 
           <div className="border-b border-[#334155]/70 bg-[#0B1120]/70 px-4 py-2.5">
             <p className="truncate text-xs font-semibold text-[#F1F5F9]">
-              {departureLocation} <span className="text-[#FF9F43]">→</span> {destination}
+              {normalizeCityDisplayName(departureLocation)} <span className="text-[#FF9F43]">→</span> {destination}
             </p>
             <p className="tp-tabular mt-0.5 text-[11px] text-[#94A3B8]">
               {days} {Number(days) === 1 ? 'day' : 'days'} · {travellers}{' '}

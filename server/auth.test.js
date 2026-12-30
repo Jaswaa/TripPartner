@@ -276,10 +276,13 @@ test('itinerary generation requires a valid session and CSRF token', async (cont
   assert.equal((await sendTripRequest(url, null, {})).status, 401)
 
   const publicRecommendations = await sendTripRequest(url, null, { mode: 'recommendations' })
-  assert.equal(publicRecommendations.status, 400)
+  assert.equal(publicRecommendations.status, 403)
 
   const jar = createCookieJar()
   const csrfToken = await getCsrfToken(url, jar)
+  const publicWithCsrf = await sendTripRequest(url, jar, { mode: 'recommendations' }, csrfToken)
+  assert.equal(publicWithCsrf.status, 400)
+
   const registration = await register(url, jar, csrfToken)
   assert.equal(registration.status, 201)
   const { csrfToken: authenticatedCsrf } = await registration.json()
@@ -339,27 +342,44 @@ test('generated trip storage is scoped to its owning user', async (context) => {
   assert.deepEqual(store.trips.listByUser('another-user'), [])
 })
 
-test('rate limits repeated authentication attempts per IP with Retry-After header', async (context) => {
+test('rate limits repeated authentication attempts per account and per IP with Retry-After header', async (context) => {
   const { url } = await startTestServer(context)
   const jar = createCookieJar()
   const csrfToken = await getCsrfToken(url, jar)
 
-  let lastResponse
-  for (let i = 0; i < 25; i += 1) {
-    lastResponse = await send(url, jar, '/login', {
+  // Account-level limit triggers after 10 attempts for the same email
+  for (let i = 0; i < 10; i += 1) {
+    const res = await send(url, jar, '/login', {
       method: 'POST',
       csrfToken,
-      body: { email: 'missing@example.com', password: 'wrong password value' },
+      body: { email: 'target@example.com', password: 'wrong password value' },
     })
-    assert.equal(lastResponse.status, 401)
+    assert.equal(res.status, 401)
   }
-
-  const limited = await send(url, jar, '/login', {
+  const accountLimited = await send(url, jar, '/login', {
     method: 'POST',
     csrfToken,
-    body: { email: 'missing@example.com', password: 'wrong password value' },
+    body: { email: 'target@example.com', password: 'wrong password value' },
   })
-  assert.equal(limited.status, 429)
-  assert.ok(Number(limited.headers.get('retry-after')) >= 1)
+  assert.equal(accountLimited.status, 429)
+  assert.ok(Number(accountLimited.headers.get('retry-after')) >= 1)
+
+  // IP-level limit triggers after 40 total attempts across distinct emails (11 already consumed above)
+  for (let i = 0; i < 29; i += 1) {
+    const res = await send(url, jar, '/login', {
+      method: 'POST',
+      csrfToken,
+      body: { email: `missing-${i}@example.com`, password: 'wrong password value' },
+    })
+    assert.equal(res.status, 401)
+  }
+
+  const ipLimited = await send(url, jar, '/login', {
+    method: 'POST',
+    csrfToken,
+    body: { email: 'missing-final@example.com', password: 'wrong password value' },
+  })
+  assert.equal(ipLimited.status, 429)
+  assert.ok(Number(ipLimited.headers.get('retry-after')) >= 1)
 })
 

@@ -149,3 +149,55 @@ test('retries request timeouts on the primary model without using fallback', asy
 
   assert.deepEqual(models, ['primary-model', 'primary-model'])
 })
+
+test('retries APIConnectionError (e.g. TypeError: unusable) and classifies APIConnectionTimeoutError as timeout', async () => {
+  const connErr = Object.assign(new Error('Unexpected HTTP client error: TypeError: unusable'), {
+    name: 'APIConnectionError',
+  })
+  let calls = 0
+  const result = await requestGeminiWithFallback({
+    primaryModel: 'primary-model',
+    fallbackModel: 'fallback-model',
+    request: async () => {
+      calls += 1
+      if (calls === 1) throw connErr
+      return { output_text: '{"ok":true}' }
+    },
+    sleep: async () => {},
+    random: () => 0.5,
+  })
+  assert.equal(calls, 2)
+  assert.equal(result.model, 'primary-model')
+
+  const sdkTimeoutErr = Object.assign(new Error('Request timed out'), {
+    name: 'APIConnectionTimeoutError',
+  })
+  await assert.rejects(
+    requestGeminiWithFallback({
+      primaryModel: 'primary-model',
+      fallbackModel: 'fallback-model',
+      request: async () => { throw sdkTimeoutErr },
+      sleep: async () => {},
+      random: () => 0.5,
+    }),
+    (error) => error instanceof GeminiRequestError && error.failureReason === 'timeout' && error.attempts === 2,
+  )
+})
+
+test('stops retrying when shouldContinue returns false to enforce request deadline', async () => {
+  let calls = 0
+  await assert.rejects(
+    requestGeminiWithFallback({
+      primaryModel: 'primary-model',
+      fallbackModel: 'fallback-model',
+      shouldContinue: () => false,
+      request: async () => {
+        calls += 1
+        throw createHttpError(503)
+      },
+      sleep: async () => assert.fail('must not sleep past deadline'),
+    }),
+    (error) => error instanceof GeminiRequestError && error.attempts === 1,
+  )
+  assert.equal(calls, 1)
+})

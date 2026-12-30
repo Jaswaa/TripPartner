@@ -132,7 +132,7 @@ test('libSQL adapter runs migrations idempotently and supports auth, trips, idem
   // Health & unified SPA hosting
   const health = await fetch(`${baseUrl}/api/health`)
   assert.equal(health.status, 200)
-  assert.deepEqual(await health.json(), { status: 'ok', database: 'libsql' })
+  assert.deepEqual(await health.json(), { status: 'ok' })
 
   const spaRoute = await fetch(`${baseUrl}/my-trips/${randomUUID()}`)
   assert.equal(spaRoute.status, 200)

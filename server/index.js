@@ -7,6 +7,13 @@ const host = '0.0.0.0'
 
 const start = async () => {
   const store = await createStore()
+  if (typeof store.sessions?.deleteExpired === 'function') {
+    try {
+      await store.sessions.deleteExpired(new Date().toISOString())
+    } catch (cleanupError) {
+      console.warn('Expired session cleanup skipped:', cleanupError instanceof Error ? cleanupError.message : 'Unknown error')
+    }
+  }
   const app = createApp({ store })
   const server = app.listen(port, host, () => {
     console.log(`TripPartner API listening on port ${port} (db=${store.dialect})`)

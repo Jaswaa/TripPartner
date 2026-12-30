@@ -20,6 +20,7 @@ import {
 import './App.css'
 import ItineraryResultsPage from './ItineraryResultsPage.jsx'
 import { getIndianCityState, INDIAN_STATES } from '../shared/indianLocations.js'
+import { TRIP_LIMITS } from '../shared/tripLimits.js'
 import destinations from './destinations.js'
 import { useAuth } from './auth/useAuth.js'
 import { requestItineraryWithSessionRecovery } from './itineraryAuthRecovery.js'
@@ -163,6 +164,7 @@ function App() {
     user,
     status: authStatus,
     csrfToken,
+    ensureCsrfToken,
     revalidateSession,
     invalidateSession,
   } = useAuth()
@@ -224,9 +226,11 @@ function App() {
     Boolean(initialPlanner.showAllRecommendations),
   )
   const [recommendationNotice, setRecommendationNotice] = useState('')
+  const [recommendationIsOffline, setRecommendationIsOffline] = useState(false)
   const [generatedItinerary, setGeneratedItinerary] = useState(null)
   const [generatedTripId, setGeneratedTripId] = useState('')
   const [apiError, setApiError] = useState('')
+  const [generationElapsedSec, setGenerationElapsedSec] = useState(0)
   const apiRequestController = useRef(null)
   const [recommendationRequestOrigin, setRecommendationRequestOrigin] = useState(
     initialPlanner.recommendationRequestOrigin ?? 'departure',
@@ -247,6 +251,20 @@ function App() {
     window.addEventListener('scroll', handleScroll, { passive: true })
     return () => window.removeEventListener('scroll', handleScroll)
   }, [])
+
+  useEffect(() => {
+    if (currentStep !== 'generating') {
+      return undefined
+    }
+    const startedAt = Date.now()
+    const timer = window.setInterval(() => {
+      setGenerationElapsedSec(Math.floor((Date.now() - startedAt) / 1000))
+    }, 1000)
+    return () => {
+      window.clearInterval(timer)
+      setGenerationElapsedSec(0)
+    }
+  }, [currentStep])
 
   // Close and reset planner
   const closePlanner = () => {
@@ -361,16 +379,16 @@ function App() {
 
     const errors = {}
 
-    if (!travellers || !Number.isInteger(Number(travellers)) || Number(travellers) < 1) {
-      errors.travellers = 'Enter at least 1 traveller.'
+    if (!travellers || !Number.isInteger(Number(travellers)) || Number(travellers) < TRIP_LIMITS.MIN_TRAVELLERS || Number(travellers) > TRIP_LIMITS.MAX_TRAVELLERS) {
+      errors.travellers = `Enter between ${TRIP_LIMITS.MIN_TRAVELLERS} and ${TRIP_LIMITS.MAX_TRAVELLERS} travellers.`
     }
 
-    if (!days || !Number.isInteger(Number(days)) || Number(days) < 1) {
-      errors.days = 'Enter at least 1 day.'
+    if (!days || !Number.isInteger(Number(days)) || Number(days) < TRIP_LIMITS.MIN_DAYS || Number(days) > TRIP_LIMITS.MAX_DAYS) {
+      errors.days = `Enter between ${TRIP_LIMITS.MIN_DAYS} and ${TRIP_LIMITS.MAX_DAYS} days.`
     }
 
-    if (!budget || !Number.isFinite(Number(budget)) || Number(budget) <= 0) {
-      errors.budget = 'Please enter a valid budget.'
+    if (!budget || !Number.isFinite(Number(budget)) || Number(budget) < TRIP_LIMITS.MIN_BUDGET_INR || Number(budget) > TRIP_LIMITS.MAX_BUDGET_INR) {
+      errors.budget = `Enter a budget between ₹${TRIP_LIMITS.MIN_BUDGET_INR} and ₹${TRIP_LIMITS.MAX_BUDGET_INR.toLocaleString('en-IN')}.`
     }
 
     setFormErrors(errors)
@@ -393,7 +411,8 @@ function App() {
     setCurrentStep('recommendations-loading')
 
     try {
-      const data = await postTripRequest(payload, controller.signal)
+      const token = csrfToken || await ensureCsrfToken()
+      const data = await postTripRequest(payload, controller.signal, undefined, token)
       onSuccess(data)
     } catch (error) {
       if (error.name === 'AbortError') {
@@ -409,7 +428,7 @@ function App() {
     }
   }
 
-  const showRecommendations = (places, notice = '') => {
+  const showRecommendations = (places, notice = '', isOffline = false) => {
     if (!isValidRecommendationList(places)) {
       throw new Error('The API returned invalid destination recommendations.')
     }
@@ -417,6 +436,7 @@ function App() {
     setRecommendations(places)
     setShowAllRecommendations(false)
     setRecommendationNotice(notice)
+    setRecommendationIsOffline(Boolean(isOffline))
     setSelectedRecommendation('')
     setFormErrors({})
     setCurrentStep('recommendations')
@@ -437,7 +457,11 @@ function App() {
         throw new Error('The API returned destinations for a different state.')
       }
 
-      showRecommendations(data.recommendations, data.warning)
+      showRecommendations(
+        data.recommendations,
+        data.warning,
+        data.isOfflineEstimate ?? data.recommendationSource === 'curated_catalogue',
+      )
     })
   }
 
@@ -475,6 +499,9 @@ function App() {
       setCircuitRecommendations(data.circuits)
       setCircuitSections(data.sections ?? null)
       setRecommendationNotice(data.warning || '')
+      setRecommendationIsOffline(
+        Boolean(data.isOfflineEstimate ?? data.recommendationSource === 'deterministic_catalogue'),
+      )
       setSelectedCircuit(data.circuits.length === 1 ? data.circuits[0] : null)
       setFormErrors({})
       setCurrentStep('circuit-recommendations')
@@ -780,7 +807,7 @@ function App() {
       <ItineraryResultsPage
         tripId={generatedTripId}
         itinerary={generatedItinerary}
-        departureLocation={departureLocation}
+        departureLocation={normalizeCityDisplayName(departureLocation)}
         destination={arrivalDestination}
         travellers={travellers}
         days={days}
@@ -1068,7 +1095,8 @@ function App() {
                             id="travellers"
                             type="number"
                             onWheel={blurNumberInputOnWheel}
-                            min="1"
+                            min={TRIP_LIMITS.MIN_TRAVELLERS}
+                            max={TRIP_LIMITS.MAX_TRAVELLERS}
                             step="1"
                             required
                             value={travellers}
@@ -1095,7 +1123,8 @@ function App() {
                               id="days"
                               type="number"
                               onWheel={blurNumberInputOnWheel}
-                              min="1"
+                              min={TRIP_LIMITS.MIN_DAYS}
+                              max={TRIP_LIMITS.MAX_DAYS}
                               step="1"
                               required
                               value={days}
@@ -1159,7 +1188,8 @@ function App() {
                             id="budget"
                             type="number"
                             onWheel={blurNumberInputOnWheel}
-                            min="1"
+                            min={TRIP_LIMITS.MIN_BUDGET_INR}
+                            max={TRIP_LIMITS.MAX_BUDGET_INR}
                             required
                             value={budget}
                             onChange={(event) => {
@@ -1485,6 +1515,13 @@ function App() {
                       Compare estimated travel intensity, recommended days, and budget per person before generating your itinerary.
                     </p>
 
+                    {recommendationIsOffline && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#38BDF8]">
+                          Estimated offline catalogue
+                        </span>
+                      </div>
+                    )}
                     {recommendationNotice && (
                       <StatusNotice tone="info" className="mt-3 text-xs">
                         {recommendationNotice}
@@ -1553,9 +1590,16 @@ function App() {
                       Select one scenic destination to build your personalized itinerary.
                     </p>
 
+                    {recommendationIsOffline && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#38BDF8]">
+                          Curated offline catalogue
+                        </span>
+                      </div>
+                    )}
                     {recommendationNotice && (
                       <p className="mt-2 text-xs text-[#94A3B8]" role="status">
-                        Showing curated destination options.
+                        {recommendationNotice}
                       </p>
                     )}
 
@@ -1671,7 +1715,7 @@ function App() {
                           Route
                         </p>
                         <p className="mt-1 flex flex-wrap items-center gap-2 font-display text-lg font-bold text-[#F1F5F9]">
-                          <span>{departureLocation.trim()}</span>
+                          <span>{normalizeCityDisplayName(departureLocation.trim())}</span>
                           <ArrowRight className="h-4 w-4 text-[#FF9F43]" aria-hidden="true" />
                           <span>{arrivalDestination}</span>
                         </p>
@@ -1745,8 +1789,18 @@ function App() {
                       Cancel &amp; go back
                     </button>
                     <TravelLoader
-                      title={`Planning your ${arrivalDestination} journey…`}
-                      subtitle="Building realistic day-wise schedules, transit legs, and budget estimates with Gemini AI."
+                      title={`Planning your ${Number(days) > 5 ? `${Number(days)}-day ` : ''}${arrivalDestination} journey…`}
+                      subtitle={
+                        Number(days) > 5
+                          ? `${
+                            generationElapsedSec < 14
+                              ? `Stage 1 of ${Math.ceil(Number(days) / 5)}: building outbound travel and opening days…`
+                              : generationElapsedSec < 32
+                                ? `Continuing day-by-day sightseeing, stays, and local food without repeats…`
+                                : `Finalizing return travel, budget summary, and saving your trip…`
+                          } (${generationElapsedSec}s elapsed — longer trips typically take 30–60s.)`
+                          : `Building realistic day-wise schedules, transit legs, and budget estimates with Gemini AI.${generationElapsedSec >= 5 ? ` (${generationElapsedSec}s elapsed)` : ''}`
+                      }
                       skeletonCount={3}
                     />
                   </section>

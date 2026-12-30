@@ -24,6 +24,7 @@ import {
   formatPaiseINR,
   rupeesToPaise,
 } from '../shared/groupFinance.js'
+import { isSafeCategoryName, TRIP_LIMITS } from '../shared/tripLimits.js'
 import { useAuth } from './auth/useAuth.js'
 import { clearOperationKey, getOrCreateOperationKey } from './operationKeys.js'
 import { AnimatedCounter } from './components/ui/Animations.jsx'
@@ -253,12 +254,12 @@ export default function GroupManagerTab({ tripId }) {
     const label = expenseForm.title.trim() || category
     const amountPaise = rupeesToPaise(expenseForm.amountINR)
 
-    if (!category) {
-      setError('Enter a category name.')
+    if (!isSafeCategoryName(category)) {
+      setError('Enter a valid category name.')
       return
     }
-    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
-      setError('Enter a total group amount greater than ₹0.')
+    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > TRIP_LIMITS.MAX_EXPENSE_INR * 100) {
+      setError(`Enter a total group amount between ₹0.01 and ₹${TRIP_LIMITS.MAX_EXPENSE_INR.toLocaleString('en-IN')}.`)
       return
     }
 
@@ -442,8 +443,8 @@ export default function GroupManagerTab({ tripId }) {
   const submitPaymentAmount = async (rawAmount) => {
     if (!paymentTarget || paymentSubmitLock.current || busyAction) return
     const amountPaise = rupeesToPaise(rawAmount)
-    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
-      setError('Enter an amount received greater than ₹0.')
+    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > TRIP_LIMITS.MAX_PAYMENT_INR * 100) {
+      setError(`Enter an amount received between ₹0.01 and ₹${TRIP_LIMITS.MAX_PAYMENT_INR.toLocaleString('en-IN')}.`)
       return
     }
 
@@ -483,8 +484,8 @@ export default function GroupManagerTab({ tripId }) {
 
   const handleSavePaymentCorrection = async (payment) => {
     const amountPaise = rupeesToPaise(editPaymentAmount)
-    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || busyAction) {
-      setError('Enter a valid payment amount greater than ₹0.')
+    if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0 || amountPaise > TRIP_LIMITS.MAX_PAYMENT_INR * 100 || busyAction) {
+      setError(`Enter a valid payment amount between ₹0.01 and ₹${TRIP_LIMITS.MAX_PAYMENT_INR.toLocaleString('en-IN')}.`)
       return
     }
     setBusyAction(`edit-payment:${payment.id}`)

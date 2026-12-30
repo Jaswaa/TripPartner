@@ -1,4 +1,6 @@
 import { Router } from 'express'
+import { normalizeCityDisplayName } from '../../shared/circuitPlanner.js'
+import { TRIP_LIMITS } from '../../shared/tripLimits.js'
 
 const TRIP_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const INPUT_FIELDS = [
@@ -33,17 +35,25 @@ const validateTripInputs = (body, currentTrip) => {
       if (typeof value !== 'string' || !value.trim() || value.trim().length > 120) {
         errors[field] = `${field === 'departureLocation' ? 'Departure location' : 'Destination'} must be 1 to 120 characters.`
       } else {
-        inputs[field] = value.trim()
+        inputs[field] = field === 'departureLocation'
+          ? normalizeCityDisplayName(value.trim())
+          : value.trim()
       }
-    } else if (['travellers', 'days'].includes(field)) {
-      if (!Number.isSafeInteger(value) || value < 1) {
-        errors[field] = `${field === 'travellers' ? 'Travellers' : 'Trip duration'} must be a whole number of at least 1.`
+    } else if (field === 'travellers') {
+      if (!Number.isSafeInteger(value) || value < TRIP_LIMITS.MIN_TRAVELLERS || value > TRIP_LIMITS.MAX_TRAVELLERS) {
+        errors.travellers = `Travellers must be a whole number between ${TRIP_LIMITS.MIN_TRAVELLERS} and ${TRIP_LIMITS.MAX_TRAVELLERS}.`
       } else {
-        inputs[field] = value
+        inputs.travellers = value
+      }
+    } else if (field === 'days') {
+      if (!Number.isSafeInteger(value) || value < TRIP_LIMITS.MIN_DAYS || value > TRIP_LIMITS.MAX_DAYS) {
+        errors.days = `Trip duration must be a whole number between ${TRIP_LIMITS.MIN_DAYS} and ${TRIP_LIMITS.MAX_DAYS} days.`
+      } else {
+        inputs.days = value
       }
     } else if (field === 'budget') {
-      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-        errors.budget = 'Budget must be a number greater than 0.'
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < TRIP_LIMITS.MIN_BUDGET_INR || value > TRIP_LIMITS.MAX_BUDGET_INR) {
+        errors.budget = `Budget must be between ₹${TRIP_LIMITS.MIN_BUDGET_INR} and ₹${TRIP_LIMITS.MAX_BUDGET_INR.toLocaleString('en-IN')}.`
       } else {
         inputs.budget = value
       }

@@ -253,10 +253,19 @@ test('unrealistic distant short low-budget circuit is flagged not_recommended wi
 
 test('POST /api/itinerary circuit-recommendations validates inputs and falls back deterministically offline', async (t) => {
   const { baseUrl } = await startServer(t, { geminiApiKey: '' })
+  const csrfRes = await fetch(`${baseUrl}/api/auth/csrf`, { headers: { origin: FRONTEND_ORIGIN } })
+  const { csrfToken } = await csrfRes.json()
+  const cookie = csrfRes.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ')
+  const headers = {
+    'content-type': 'application/json',
+    origin: FRONTEND_ORIGIN,
+    cookie,
+    'x-csrf-token': csrfToken,
+  }
 
   const badCustom = await fetch(`${baseUrl}/api/itinerary`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', origin: FRONTEND_ORIGIN },
+    headers,
     body: JSON.stringify({
       mode: 'circuit-recommendations',
       approach: 'custom',
@@ -272,7 +281,7 @@ test('POST /api/itinerary circuit-recommendations validates inputs and falls bac
 
   const ok = await fetch(`${baseUrl}/api/itinerary`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', origin: FRONTEND_ORIGIN },
+    headers,
     body: JSON.stringify({
       mode: 'circuit-recommendations',
       approach: 'ai_suggested',
@@ -289,6 +298,7 @@ test('POST /api/itinerary circuit-recommendations validates inputs and falls bac
   const data = await ok.json()
   assert.ok(Array.isArray(data.circuits) && data.circuits.length > 0)
   assert.equal(data.recommendationSource, 'deterministic_catalogue')
+  assert.equal(data.isOfflineEstimate, true)
 })
 
 test('multi-destination itinerary save, regen preserving Expense Tracker data, and assistant context work end to end', async (t) => {

@@ -121,6 +121,7 @@ export function AuthProvider({ children }) {
     revalidateSession,
     invalidateSession,
     updateProfile,
+    ensureCsrfToken,
   }), [
     user,
     status,
@@ -131,6 +132,7 @@ export function AuthProvider({ children }) {
     revalidateSession,
     invalidateSession,
     updateProfile,
+    ensureCsrfToken,
   ])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
