@@ -17,6 +17,16 @@ const mapUser = (row) => row && ({
   updatedAt: row.updated_at,
 })
 
+const mapIdentity = (row) => row && ({
+  id: row.id,
+  userId: row.user_id,
+  provider: row.provider,
+  providerUserId: row.provider_user_id,
+  providerEmail: row.provider_email,
+  emailVerified: Number(row.email_verified) === 1,
+  createdAt: row.created_at,
+})
+
 const mapSession = (row) => row && ({
   id: row.id,
   userId: row.user_id,
@@ -223,6 +233,37 @@ const buildRepositories = (exec, runInTx) => {
         })).rows[0]
         return mapUser(row)
       }),
+      createWithIdentityAndSession: async (user, identity, session) => runInTx(async (tx) => {
+        await tx.execute({
+          sql: `INSERT INTO users (id, name, email_normalized, password_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)`,
+          args: [user.id, user.name, user.email, user.passwordHash, user.createdAt, user.updatedAt],
+        })
+        await tx.execute({
+          sql: `INSERT INTO auth_identities (
+            id, user_id, provider, provider_user_id, provider_email, email_verified, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            identity.id,
+            identity.userId,
+            identity.provider,
+            identity.providerUserId,
+            identity.providerEmail,
+            identity.emailVerified ? 1 : 0,
+            identity.createdAt,
+          ],
+        })
+        await tx.execute({
+          sql: `INSERT INTO sessions (id, user_id, refresh_token_hash, created_at, expires_at)
+                VALUES (?, ?, ?, ?, ?)`,
+          args: [session.id, session.userId, session.refreshTokenHash, session.createdAt, session.expiresAt],
+        })
+        const row = (await tx.execute({
+          sql: 'SELECT * FROM users WHERE id = ?',
+          args: [user.id],
+        })).rows[0]
+        return mapUser(row)
+      }),
       findByEmail: async (email) => mapUser(
         await getOne('SELECT * FROM users WHERE email_normalized = ?', [email]),
       ),
@@ -241,6 +282,48 @@ const buildRepositories = (exec, runInTx) => {
         )
         return result.rowsAffected === 1
       },
+    },
+    identities: {
+      findByProviderUserId: async (provider, providerUserId) => mapIdentity(
+        await getOne(
+          'SELECT * FROM auth_identities WHERE provider = ? AND provider_user_id = ?',
+          [provider, providerUserId],
+        ),
+      ),
+      listByUserId: async (userId) => (
+        await getAll(
+          'SELECT * FROM auth_identities WHERE user_id = ? ORDER BY created_at ASC',
+          [userId],
+        )
+      ).map(mapIdentity),
+      create: async (identity) => {
+        await run(
+          `INSERT INTO auth_identities (
+            id, user_id, provider, provider_user_id, provider_email, email_verified, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            identity.id,
+            identity.userId,
+            identity.provider,
+            identity.providerUserId,
+            identity.providerEmail,
+            identity.emailVerified ? 1 : 0,
+            identity.createdAt,
+          ],
+        )
+        return mapIdentity(
+          await getOne(
+            'SELECT * FROM auth_identities WHERE provider = ? AND provider_user_id = ?',
+            [identity.provider, identity.providerUserId],
+          ),
+        )
+      },
+      deleteForUser: async (userId, provider) => (
+        (await run(
+          'DELETE FROM auth_identities WHERE user_id = ? AND provider = ?',
+          [userId, provider],
+        )).rowsAffected === 1
+      ),
     },
     sessions: {
       create: async (session) => {

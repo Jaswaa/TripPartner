@@ -18,6 +18,16 @@ const mapUser = (row) => row && ({
   updatedAt: row.updated_at,
 })
 
+const mapIdentity = (row) => row && ({
+  id: row.id,
+  userId: row.user_id,
+  provider: row.provider,
+  providerUserId: row.provider_user_id,
+  providerEmail: row.provider_email,
+  emailVerified: Number(row.email_verified) === 1,
+  createdAt: row.created_at,
+})
+
 const mapSession = (row) => row && ({
   id: row.id,
   userId: row.user_id,
@@ -143,6 +153,23 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
     UPDATE users
     SET name = @name, email_normalized = @email, updated_at = @updatedAt
     WHERE id = @id
+  `)
+  const insertIdentity = database.prepare(`
+    INSERT INTO auth_identities (
+      id, user_id, provider, provider_user_id, provider_email, email_verified, created_at
+    )
+    VALUES (
+      @id, @userId, @provider, @providerUserId, @providerEmail, @emailVerified, @createdAt
+    )
+  `)
+  const findIdentityByProviderUserId = database.prepare(`
+    SELECT * FROM auth_identities WHERE provider = ? AND provider_user_id = ?
+  `)
+  const listIdentitiesByUserId = database.prepare(`
+    SELECT * FROM auth_identities WHERE user_id = ? ORDER BY created_at ASC
+  `)
+  const deleteIdentityForUser = database.prepare(`
+    DELETE FROM auth_identities WHERE user_id = ? AND provider = ?
   `)
   const insertSession = database.prepare(`
     INSERT INTO sessions (id, user_id, refresh_token_hash, created_at, expires_at)
@@ -447,6 +474,15 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
         insertSession.run(session)
         return mapUser(findUserById.get(user.id))
       })(),
+      createWithIdentityAndSession: (user, identity, session) => database.transaction(() => {
+        insertUser.run(user)
+        insertIdentity.run({
+          ...identity,
+          emailVerified: identity.emailVerified ? 1 : 0,
+        })
+        insertSession.run(session)
+        return mapUser(findUserById.get(user.id))
+      })(),
       findByEmail: (email) => mapUser(findUserByEmail.get(email)),
       findById: (id) => mapUser(findUserById.get(id)),
       updateProfile: (user) => {
@@ -457,6 +493,20 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
         database.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
           .run(passwordHash, updatedAt, id).changes === 1
       ),
+    },
+    identities: {
+      findByProviderUserId: (provider, providerUserId) => (
+        mapIdentity(findIdentityByProviderUserId.get(provider, providerUserId))
+      ),
+      listByUserId: (userId) => listIdentitiesByUserId.all(userId).map(mapIdentity),
+      create: (identity) => {
+        insertIdentity.run({
+          ...identity,
+          emailVerified: identity.emailVerified ? 1 : 0,
+        })
+        return mapIdentity(findIdentityByProviderUserId.get(identity.provider, identity.providerUserId))
+      },
+      deleteForUser: (userId, provider) => deleteIdentityForUser.run(userId, provider).changes === 1,
     },
     sessions: {
       create: (session) => {

@@ -3,6 +3,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import AuthLayout from './AuthLayout.jsx'
 import { useAuth } from './useAuth.js'
 import PasswordField from './PasswordField.jsx'
+import GoogleAuthButton from './GoogleAuthButton.jsx'
+import { getOAuthQueryMessage } from './oauthMessages.js'
 import { StatusNotice } from '../components/ui/Primitives.jsx'
 import { cancelPendingItinerary, readPendingItinerary } from '../pendingItinerary.js'
 
@@ -16,6 +18,7 @@ export default function SignupPage() {
   const [error, setError] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
+  const oauthNotice = getOAuthQueryMessage(location.search)
 
   const handleSubmit = async (event) => {
     event.preventDefault()
@@ -49,7 +52,11 @@ export default function SignupPage() {
       heroState="Rajasthan"
       heroQuote="Your next journey starts with one simple plan."
     >
+      <GoogleAuthButton locationState={location.state} label="Continue with Google" />
       <form className="space-y-5" onSubmit={handleSubmit} noValidate>
+        {oauthNotice && (
+          <StatusNotice tone={oauthNotice.tone}>{oauthNotice.text}</StatusNotice>
+        )}
         {error && (
           <StatusNotice tone="error">{error}</StatusNotice>
         )}

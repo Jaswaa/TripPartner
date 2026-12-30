@@ -111,6 +111,25 @@ export function AuthProvider({ children }) {
     return data.user
   }, [ensureCsrfToken])
 
+  const prepareGoogleLink = useCallback(async (currentPassword) => {
+    const token = await ensureCsrfToken()
+    return authRequest('/google/link/prepare', {
+      method: 'POST',
+      body: { currentPassword },
+      csrfToken: token,
+    })
+  }, [ensureCsrfToken])
+
+  const unlinkGoogle = useCallback(async () => {
+    const token = await ensureCsrfToken()
+    const data = await authRequest('/google/link', {
+      method: 'DELETE',
+      csrfToken: token,
+    })
+    setUser(data.user)
+    return data
+  }, [ensureCsrfToken])
+
   const value = useMemo(() => ({
     user,
     status,
@@ -121,6 +140,8 @@ export function AuthProvider({ children }) {
     revalidateSession,
     invalidateSession,
     updateProfile,
+    prepareGoogleLink,
+    unlinkGoogle,
     ensureCsrfToken,
   }), [
     user,
@@ -132,6 +153,8 @@ export function AuthProvider({ children }) {
     revalidateSession,
     invalidateSession,
     updateProfile,
+    prepareGoogleLink,
+    unlinkGoogle,
     ensureCsrfToken,
   ])
 

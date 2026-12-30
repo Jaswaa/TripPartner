@@ -14,6 +14,23 @@ import {
   ACCESS_TOKEN_TTL_MS,
   REFRESH_TOKEN_TTL_MS,
 } from '../auth/tokens.js'
+import {
+  buildGoogleAuthorizeUrl,
+  createOAuthStateAndNonce,
+  createPkcePair,
+  exchangeGoogleCode,
+  getGoogleOAuthConfig,
+  isDuplicateIdentityError,
+  OAUTH_COOKIE_PATH,
+  OAUTH_ONLY_PASSWORD_HASH,
+  OAUTH_STATE_COOKIE,
+  OAUTH_STATE_TTL_SECONDS,
+  sanitizeRelativePath,
+  safeEqualString,
+  signOAuthStateToken,
+  verifyGoogleIdToken,
+  verifyOAuthStateToken,
+} from '../auth/googleOAuth.js'
 import { createRequireAuth } from '../authMiddleware.js'
 import { createSlidingWindowRateLimiter } from '../rateLimit.js'
 
@@ -30,6 +47,7 @@ const AUTH_RATE_LIMIT_MAX = 40
 const AUTH_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000
 const LOGIN_ACCOUNT_RATE_LIMIT_MAX = 10
 const REGISTER_RATE_LIMIT_MAX = 20
+const OAUTH_RATE_LIMIT_MAX = 30
 const REFRESH_RATE_LIMIT_MAX = 100
 const LOGOUT_RATE_LIMIT_MAX = 60
 const PROFILE_RATE_LIMIT_MAX = 20
@@ -67,12 +85,14 @@ export const createRequireTrustedOriginAndCsrf = ({ frontendOrigin, jwtSecret })
 let dummyPasswordHashPromise
 
 const normalizeEmail = (email) => email.trim().toLocaleLowerCase('en-US')
-const publicUser = (user) => ({
+const publicUser = (user, identities = []) => ({
   id: user.id,
   name: user.name,
   email: user.email,
   createdAt: user.createdAt,
   updatedAt: user.updatedAt,
+  hasPassword: typeof user.passwordHash === 'string' && user.passwordHash.startsWith('scrypt$'),
+  linkedProviders: identities.map((entry) => entry.provider),
 })
 
 const isObjectBody = (body) => (
@@ -186,9 +206,15 @@ export const createAuthRouter = ({
   frontendOrigin,
   cookiePolicy,
   authRateLimit,
+  googleOAuth,
 }) => {
   const router = Router()
+  const googleConfig = getGoogleOAuthConfig(googleOAuth)
   const checkAuthRateLimit = createAuthRateLimiter(authRateLimit)
+  const checkOAuthRateLimit = createAuthRateLimiter({
+    maxRequests: authRateLimit?.oauthMaxRequests ?? OAUTH_RATE_LIMIT_MAX,
+    windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+  })
   const checkRegisterRateLimit = createAuthRateLimiter({
     maxRequests: authRateLimit?.registerMaxRequests ?? REGISTER_RATE_LIMIT_MAX,
     windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
@@ -244,6 +270,344 @@ export const createAuthRouter = ({
     setCsrfCookie(response, csrfToken, cookiePolicy)
     return csrfToken
   }
+
+  const getLinkedIdentities = async (userId) => (
+    typeof store.identities?.listByUserId === 'function'
+      ? await store.identities.listByUserId(userId)
+      : []
+  )
+
+  const setOAuthCookie = (response, token) => {
+    response.cookie(OAUTH_STATE_COOKIE, token, {
+      httpOnly: true,
+      secure: cookiePolicy.secure,
+      sameSite: cookiePolicy.sameSite,
+      path: OAUTH_COOKIE_PATH,
+      maxAge: OAUTH_STATE_TTL_SECONDS * 1000,
+    })
+  }
+
+  const clearOAuthCookie = (response) => {
+    response.clearCookie(OAUTH_STATE_COOKIE, {
+      httpOnly: true,
+      secure: cookiePolicy.secure,
+      sameSite: cookiePolicy.sameSite,
+      path: OAUTH_COOKIE_PATH,
+    })
+  }
+
+  const frontendRedirect = (response, path, params = {}) => {
+    const safePath = sanitizeRelativePath(path, '/login')
+    const url = new URL(safePath, frontendOrigin)
+    for (const [key, value] of Object.entries(params)) {
+      if (value) url.searchParams.set(key, value)
+    }
+    return response.redirect(302, url.toString())
+  }
+
+  router.get('/providers', (_request, response) => {
+    response.set('Cache-Control', 'no-store')
+    return response.json({
+      google: { enabled: Boolean(authConfigured && googleConfig.enabled) },
+    })
+  })
+
+  router.get(
+    '/google/start',
+    applyAuthRateLimit('google-start', checkOAuthRateLimit),
+    async (request, response) => {
+      if (!authConfigured || !googleConfig.enabled) {
+        return frontendRedirect(response, '/login', { auth_error: 'google_unavailable' })
+      }
+      const next = sanitizeRelativePath(request.query.next, '/profile')
+      const { state, nonce } = createOAuthStateAndNonce()
+      const { codeVerifier, codeChallenge } = createPkcePair()
+      const stateToken = await signOAuthStateToken({
+        state,
+        nonce,
+        codeVerifier,
+        next,
+        intent: 'signin',
+      }, jwtSecret)
+      setOAuthCookie(response, stateToken)
+      const authorizeUrl = buildGoogleAuthorizeUrl({
+        clientId: googleConfig.clientId,
+        redirectUri: googleConfig.redirectUri,
+        state,
+        nonce,
+        codeChallenge,
+      })
+      response.set('Cache-Control', 'no-store')
+      return response.redirect(302, authorizeUrl)
+    },
+  )
+
+  router.post(
+    '/google/link/prepare',
+    requireConfiguration,
+    requireAuth,
+    requireTrustedOriginAndCsrf,
+    async (request, response) => {
+      const retryAfter = checkProfileRateLimit(`glink:${request.user.id}`)
+      if (retryAfter) return sendRateLimited(response, retryAfter)
+
+      if (!googleConfig.enabled) {
+        return response.status(503).json({
+          error: 'Google Sign-In is not configured on this server.',
+        })
+      }
+
+      if (!isObjectBody(request.body)) {
+        return response.status(400).json({ error: 'Confirm your current password to link Google.' })
+      }
+
+      const currentUser = await store.users.findById(request.user.id)
+      const hasPassword = typeof currentUser?.passwordHash === 'string' && currentUser.passwordHash.startsWith('scrypt$')
+      if (!hasPassword) {
+        return response.status(400).json({
+          error: 'This account already uses passwordless Google Sign-In.',
+        })
+      }
+
+      const currentPassword = typeof request.body.currentPassword === 'string'
+        ? request.body.currentPassword
+        : ''
+      if (!currentPassword) {
+        return response.status(400).json({ error: 'Enter your current password to link Google.' })
+      }
+
+      const passwordMatches = await verifyPassword(currentPassword, currentUser.passwordHash)
+      if (!passwordMatches) {
+        return response.status(401).json({ error: 'Current password is incorrect.' })
+      }
+
+      const existing = await getLinkedIdentities(currentUser.id)
+      if (existing.some((entry) => entry.provider === 'google')) {
+        return response.status(409).json({ error: 'A Google account is already linked to this profile.' })
+      }
+
+      const { state, nonce } = createOAuthStateAndNonce()
+      const { codeVerifier, codeChallenge } = createPkcePair()
+      const stateToken = await signOAuthStateToken({
+        state,
+        nonce,
+        codeVerifier,
+        next: '/profile',
+        intent: 'link',
+        linkUserId: currentUser.id,
+      }, jwtSecret)
+      setOAuthCookie(response, stateToken)
+      const authorizeUrl = buildGoogleAuthorizeUrl({
+        clientId: googleConfig.clientId,
+        redirectUri: googleConfig.redirectUri,
+        state,
+        nonce,
+        codeChallenge,
+      })
+      response.set('Cache-Control', 'no-store')
+      return response.json({ authorizeUrl })
+    },
+  )
+
+  router.delete(
+    '/google/link',
+    requireConfiguration,
+    requireAuth,
+    requireTrustedOriginAndCsrf,
+    async (request, response) => {
+      const retryAfter = checkProfileRateLimit(`gunlink:${request.user.id}`)
+      if (retryAfter) return sendRateLimited(response, retryAfter)
+
+      const currentUser = await store.users.findById(request.user.id)
+      const hasPassword = typeof currentUser?.passwordHash === 'string' && currentUser.passwordHash.startsWith('scrypt$')
+      if (!hasPassword) {
+        return response.status(400).json({
+          error: 'Cannot unlink Google from an account that has no password set.',
+        })
+      }
+      const deleted = await store.identities.deleteForUser(currentUser.id, 'google')
+      if (!deleted) {
+        return response.status(404).json({ error: 'No linked Google account found.' })
+      }
+      const identities = await getLinkedIdentities(currentUser.id)
+      response.set('Cache-Control', 'no-store')
+      return response.json({
+        message: 'Google account unlinked.',
+        user: publicUser(currentUser, identities),
+      })
+    },
+  )
+
+  router.get(
+    '/google/callback',
+    applyAuthRateLimit('google-callback', checkOAuthRateLimit),
+    async (request, response) => {
+      const oauthCookie = request.cookies?.[OAUTH_STATE_COOKIE]
+      clearOAuthCookie(response)
+      response.set('Cache-Control', 'no-store')
+
+      if (!authConfigured || !googleConfig.enabled) {
+        return frontendRedirect(response, '/login', { auth_error: 'google_unavailable' })
+      }
+
+      let oauthState
+      try {
+        oauthState = await verifyOAuthStateToken(oauthCookie, jwtSecret)
+      } catch {
+        return frontendRedirect(response, '/login', { auth_error: 'google_state_invalid' })
+      }
+
+      const errorTarget = oauthState.intent === 'link' ? '/profile' : '/login'
+      if (typeof request.query.error === 'string' && request.query.error) {
+        const errorCode = request.query.error === 'access_denied'
+          ? 'google_cancelled'
+          : 'google_failed'
+        return frontendRedirect(response, errorTarget, { auth_error: errorCode })
+      }
+
+      const returnedState = typeof request.query.state === 'string' ? request.query.state : ''
+      const code = typeof request.query.code === 'string' ? request.query.code : ''
+      if (!code || !safeEqualString(returnedState, oauthState.state)) {
+        return frontendRedirect(response, errorTarget, { auth_error: 'google_state_invalid' })
+      }
+
+      let identity
+      try {
+        const { idToken } = await exchangeGoogleCode({
+          code,
+          codeVerifier: oauthState.codeVerifier,
+          clientId: googleConfig.clientId,
+          clientSecret: googleConfig.clientSecret,
+          redirectUri: googleConfig.redirectUri,
+          fetchImpl: googleConfig.fetchImpl,
+        })
+        identity = await verifyGoogleIdToken({
+          idToken,
+          clientId: googleConfig.clientId,
+          expectedNonce: oauthState.nonce,
+          jwks: googleConfig.jwks,
+        })
+      } catch (err) {
+        console.warn('Google OAuth callback verification failed:', {
+          reason: err instanceof Error ? err.message : 'Unknown error',
+        })
+        return frontendRedirect(response, errorTarget, { auth_error: 'google_verification_failed' })
+      }
+
+      if (oauthState.intent === 'link') {
+        const accessToken = request.cookies?.[ACCESS_COOKIE]
+        if (!accessToken || !oauthState.linkUserId) {
+          return frontendRedirect(response, '/login', { auth_error: 'google_link_session_expired' })
+        }
+        let sessionUserId = null
+        try {
+          const claims = await verifyAccessToken(accessToken, jwtSecret)
+          const activeSession = await store.sessions.findActiveById(claims.sessionId, new Date().toISOString())
+          if (activeSession && activeSession.userId === claims.userId) {
+            sessionUserId = claims.userId
+          }
+        } catch {
+          sessionUserId = null
+        }
+        if (!sessionUserId || sessionUserId !== oauthState.linkUserId) {
+          return frontendRedirect(response, '/login', { auth_error: 'google_link_session_expired' })
+        }
+
+        const existingIdentity = await store.identities.findByProviderUserId('google', identity.sub)
+        if (existingIdentity) {
+          if (existingIdentity.userId === sessionUserId) {
+            return frontendRedirect(response, '/profile', { auth_notice: 'google_already_linked' })
+          }
+          return frontendRedirect(response, '/profile', { auth_error: 'google_already_in_use' })
+        }
+
+        const existingForUser = await getLinkedIdentities(sessionUserId)
+        if (existingForUser.some((entry) => entry.provider === 'google')) {
+          return frontendRedirect(response, '/profile', { auth_notice: 'google_already_linked' })
+        }
+
+        try {
+          await store.identities.create({
+            id: randomUUID(),
+            userId: sessionUserId,
+            provider: 'google',
+            providerUserId: identity.sub,
+            providerEmail: identity.email,
+            emailVerified: identity.emailVerified,
+            createdAt: new Date().toISOString(),
+          })
+        } catch (err) {
+          if (isDuplicateIdentityError(err)) {
+            return frontendRedirect(response, '/profile', { auth_error: 'google_already_in_use' })
+          }
+          throw err
+        }
+
+        return frontendRedirect(response, '/profile', { auth_notice: 'google_linked' })
+      }
+
+      // Sign-in / Sign-up flow
+      const linkedIdentity = await store.identities.findByProviderUserId('google', identity.sub)
+      if (linkedIdentity) {
+        const user = await store.users.findById(linkedIdentity.userId)
+        if (!user) {
+          return frontendRedirect(response, '/login', { auth_error: 'google_failed' })
+        }
+        const { session, tokens } = await createSession({ user, jwtSecret })
+        await store.sessions.create(session)
+        writeAuthCookies(response, tokens)
+        return frontendRedirect(response, oauthState.next)
+      }
+
+      // Never auto-link a Google identity to an existing password account without proof of ownership.
+      const existingByEmail = await store.users.findByEmail(identity.email)
+      if (existingByEmail) {
+        return frontendRedirect(response, '/login', { auth_error: 'google_account_exists' })
+      }
+
+      const now = new Date().toISOString()
+      const userRecord = {
+        id: randomUUID(),
+        name: identity.name,
+        email: identity.email,
+        passwordHash: OAUTH_ONLY_PASSWORD_HASH,
+        createdAt: now,
+        updatedAt: now,
+      }
+      const identityRecord = {
+        id: randomUUID(),
+        userId: userRecord.id,
+        provider: 'google',
+        providerUserId: identity.sub,
+        providerEmail: identity.email,
+        emailVerified: identity.emailVerified,
+        createdAt: now,
+      }
+      const { session, tokens } = await createSession({ user: userRecord, jwtSecret })
+
+      try {
+        await store.users.createWithIdentityAndSession(userRecord, identityRecord, session)
+      } catch (err) {
+        if (isDuplicateEmailError(err)) {
+          return frontendRedirect(response, '/login', { auth_error: 'google_account_exists' })
+        }
+        if (isDuplicateIdentityError(err)) {
+          const retryIdentity = await store.identities.findByProviderUserId('google', identity.sub)
+          const retryUser = retryIdentity && await store.users.findById(retryIdentity.userId)
+          if (retryUser) {
+            const retrySession = await createSession({ user: retryUser, jwtSecret })
+            await store.sessions.create(retrySession.session)
+            writeAuthCookies(response, retrySession.tokens)
+            return frontendRedirect(response, oauthState.next)
+          }
+        }
+        throw err
+      }
+
+      writeAuthCookies(response, tokens)
+      return frontendRedirect(response, oauthState.next)
+    },
+  )
 
   router.get('/csrf', requireConfiguration, (_request, response) => {
     const csrfToken = createCsrfToken(jwtSecret)
@@ -345,8 +709,9 @@ export const createAuthRouter = ({
       const { session, tokens } = await createSession({ user, jwtSecret })
       await store.sessions.create(session)
       const csrfToken = writeAuthCookies(response, tokens)
+      const identities = await getLinkedIdentities(user.id)
       response.set('Cache-Control', 'no-store')
-      return response.json({ user: publicUser(user), csrfToken })
+      return response.json({ user: publicUser(user, identities), csrfToken })
     },
   )
 
@@ -415,8 +780,9 @@ export const createAuthRouter = ({
         accessToken,
         refreshToken: nextRefreshToken,
       })
+      const identities = await getLinkedIdentities(user.id)
       response.set('Cache-Control', 'no-store')
-      return response.json({ user: publicUser(user), csrfToken })
+      return response.json({ user: publicUser(user, identities), csrfToken })
     },
   )
 
@@ -499,7 +865,13 @@ export const createAuthRouter = ({
       }
 
       const currentUser = await store.users.findById(request.user.id)
-      const passwordMatches = currentUser && await verifyPassword(currentPassword, currentUser.passwordHash)
+      const hasPassword = typeof currentUser?.passwordHash === 'string' && currentUser.passwordHash.startsWith('scrypt$')
+      if (!hasPassword) {
+        return response.status(400).json({
+          error: 'This account uses Google Sign-In and does not have a password to change.',
+        })
+      }
+      const passwordMatches = await verifyPassword(currentPassword, currentUser.passwordHash)
       if (!passwordMatches) {
         return response.status(401).json({ error: 'Current password is incorrect.' })
       }
@@ -520,8 +892,9 @@ export const createAuthRouter = ({
 
   router.get('/me', requireConfiguration, requireAuth, async (request, response) => {
     const user = await store.users.findById(request.user.id)
+    const identities = await getLinkedIdentities(user.id)
     response.set('Cache-Control', 'no-store')
-    return response.json({ user: publicUser(user) })
+    return response.json({ user: publicUser(user, identities) })
   })
 
   router.patch(
@@ -580,8 +953,9 @@ export const createAuthRouter = ({
         updatedAt: new Date().toISOString(),
       })
 
+      const identities = await getLinkedIdentities(user.id)
       response.set('Cache-Control', 'no-store')
-      return response.json({ user: publicUser(user) })
+      return response.json({ user: publicUser(user, identities) })
     },
   )
 
