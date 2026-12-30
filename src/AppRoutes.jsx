@@ -1,10 +1,12 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Compass } from 'lucide-react'
 import { useAuth } from './auth/useAuth.js'
+import ForgotPasswordPage from './auth/ForgotPasswordPage.jsx'
 import LoginPage from './auth/LoginPage.jsx'
 import MyTripsPage from './auth/MyTripsPage.jsx'
 import ProfilePage from './auth/ProfilePage.jsx'
 import RequireAuth from './auth/RequireAuth.jsx'
+import ResetPasswordPage from './auth/ResetPasswordPage.jsx'
 import SavedTripPage from './auth/SavedTripPage.jsx'
 import SignupPage from './auth/SignupPage.jsx'
 import HomePage from './App.jsx'
@@ -40,6 +42,8 @@ export default function AppRoutes() {
       <Route path="/" element={<HomePage />} />
       <Route path="/login" element={<GuestRoute><LoginPage /></GuestRoute>} />
       <Route path="/signup" element={<GuestRoute><SignupPage /></GuestRoute>} />
+      <Route path="/forgot-password" element={<GuestRoute><ForgotPasswordPage /></GuestRoute>} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
       <Route
         path="/profile"
         element={<RequireAuth><ProfilePage /></RequireAuth>}

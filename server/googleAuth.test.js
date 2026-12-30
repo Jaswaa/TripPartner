@@ -111,7 +111,7 @@ test('Google OAuth gracefully reports disabled and redirects when credentials ar
   })
   const providersRes = await fetch(`${baseUrl}/api/auth/providers`)
   assert.equal(providersRes.status, 200)
-  assert.deepEqual(await providersRes.json(), { google: { enabled: false } })
+  assert.deepEqual((await providersRes.json()).google, { enabled: false })
 
   const startRes = await fetch(`${baseUrl}/api/auth/google/start`, { redirect: 'manual' })
   assert.equal(startRes.status, 302)
@@ -141,7 +141,7 @@ test('Google OAuth signup, returning login, PKCE/state/nonce verification, rejec
   })
 
   // Providers enabled
-  assert.deepEqual(await (await fetch(`${baseUrl}/api/auth/providers`)).json(), { google: { enabled: true } })
+  assert.deepEqual((await (await fetch(`${baseUrl}/api/auth/providers`)).json()).google, { enabled: true })
 
   // 1) Start flow preserving pending itinerary next=/
   const jar = createCookieJar()

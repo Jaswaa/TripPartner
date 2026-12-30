@@ -31,6 +31,18 @@ import {
   verifyGoogleIdToken,
   verifyOAuthStateToken,
 } from '../auth/googleOAuth.js'
+import {
+  buildGoogleOnlyNoticeEmail,
+  buildPasswordResetEmail,
+  createPasswordResetToken,
+  getPasswordResetEmailConfig,
+  hashClientIp,
+  hashPasswordResetToken,
+  isPasswordBasedUser,
+  isValidResetTokenFormat,
+  PASSWORD_RESET_TTL_MS,
+  sendBrevoEmail,
+} from '../auth/passwordReset.js'
 import { createRequireAuth } from '../authMiddleware.js'
 import { createSlidingWindowRateLimiter } from '../rateLimit.js'
 
@@ -51,6 +63,11 @@ const OAUTH_RATE_LIMIT_MAX = 30
 const REFRESH_RATE_LIMIT_MAX = 100
 const LOGOUT_RATE_LIMIT_MAX = 60
 const PROFILE_RATE_LIMIT_MAX = 20
+const FORGOT_IP_RATE_LIMIT_MAX = 10
+const FORGOT_EMAIL_RATE_LIMIT_MAX = 3
+const RESET_IP_RATE_LIMIT_MAX = 15
+const FORGOT_GENERIC_MESSAGE = 'If an account exists for that email, we have sent password reset or sign-in instructions.'
+const RESET_INVALID_MESSAGE = 'This password reset link is invalid or has expired. Request a new link and try again.'
 
 const createAuthRateLimiter = ({
   maxRequests = AUTH_RATE_LIMIT_MAX,
@@ -207,9 +224,11 @@ export const createAuthRouter = ({
   cookiePolicy,
   authRateLimit,
   googleOAuth,
+  passwordResetEmail,
 }) => {
   const router = Router()
   const googleConfig = getGoogleOAuthConfig(googleOAuth)
+  const resetEmailConfig = getPasswordResetEmailConfig(passwordResetEmail)
   const checkAuthRateLimit = createAuthRateLimiter(authRateLimit)
   const checkOAuthRateLimit = createAuthRateLimiter({
     maxRequests: authRateLimit?.oauthMaxRequests ?? OAUTH_RATE_LIMIT_MAX,
@@ -233,6 +252,18 @@ export const createAuthRouter = ({
   })
   const checkProfileRateLimit = createAuthRateLimiter({
     maxRequests: authRateLimit?.profileMaxRequests ?? PROFILE_RATE_LIMIT_MAX,
+    windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+  })
+  const checkForgotIpRateLimit = createAuthRateLimiter({
+    maxRequests: authRateLimit?.forgotIpMaxRequests ?? FORGOT_IP_RATE_LIMIT_MAX,
+    windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+  })
+  const checkForgotEmailRateLimit = createAuthRateLimiter({
+    maxRequests: authRateLimit?.forgotEmailMaxRequests ?? FORGOT_EMAIL_RATE_LIMIT_MAX,
+    windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+  })
+  const checkResetIpRateLimit = createAuthRateLimiter({
+    maxRequests: authRateLimit?.resetIpMaxRequests ?? RESET_IP_RATE_LIMIT_MAX,
     windowMs: authRateLimit?.windowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
   })
   const sendRateLimited = (response, retryAfter) => {
@@ -309,6 +340,7 @@ export const createAuthRouter = ({
     response.set('Cache-Control', 'no-store')
     return response.json({
       google: { enabled: Boolean(authConfigured && googleConfig.enabled) },
+      passwordReset: { enabled: Boolean(authConfigured && resetEmailConfig.enabled) },
     })
   })
 
@@ -838,6 +870,160 @@ export const createAuthRouter = ({
       setCsrfCookie(response, csrfToken, cookiePolicy)
       response.set('Cache-Control', 'no-store')
       return response.json({ message: 'You have been signed out from all devices.', csrfToken })
+    },
+  )
+
+  router.post(
+    '/forgot-password',
+    requireConfiguration,
+    requireTrustedOriginAndCsrf,
+    applyAuthRateLimit('forgot-password', checkForgotIpRateLimit),
+    async (request, response) => {
+      response.set('Cache-Control', 'no-store')
+      if (!resetEmailConfig.enabled) {
+        return response.status(503).json({
+          error: 'Password reset email is temporarily unavailable. Please try again later.',
+        })
+      }
+
+      if (!isObjectBody(request.body)) {
+        return response.status(400).json({ error: 'Enter a valid email address.' })
+      }
+      const email = typeof request.body.email === 'string' ? normalizeEmail(request.body.email) : ''
+      if (!email || email.length > 254 || !EMAIL_PATTERN.test(email)) {
+        return response.status(400).json({
+          error: 'Enter a valid email address.',
+          details: { email: 'Enter a valid email address.' },
+        })
+      }
+
+      // Per-email limit silently returns the same 202 response so attackers cannot enumerate accounts.
+      const emailLimited = checkForgotEmailRateLimit(`forgot-acct:${email}`)
+      if (emailLimited) {
+        return response.status(202).json({ message: FORGOT_GENERIC_MESSAGE })
+      }
+
+      const user = await store.users.findByEmail(email)
+      if (!user) {
+        return response.status(202).json({ message: FORGOT_GENERIC_MESSAGE })
+      }
+
+      const identities = await getLinkedIdentities(user.id)
+      const hasPassword = isPasswordBasedUser(user)
+      const hasGoogle = identities.some((entry) => entry.provider === 'google')
+
+      if (!hasPassword) {
+        if (hasGoogle) {
+          const loginUrl = new URL('/login', frontendOrigin).toString()
+          const emailPayload = buildGoogleOnlyNoticeEmail({ name: user.name, loginUrl })
+          try {
+            await sendBrevoEmail({
+              config: resetEmailConfig,
+              toEmail: user.email,
+              toName: user.name,
+              ...emailPayload,
+            })
+          } catch (err) {
+            console.warn('Password reset notice email delivery failed:', {
+              reason: err instanceof Error ? err.message : 'Unknown error',
+            })
+          }
+        }
+        return response.status(202).json({ message: FORGOT_GENERIC_MESSAGE })
+      }
+
+      const nowMs = Date.now()
+      const nowIso = new Date(nowMs).toISOString()
+      const expiresIso = new Date(nowMs + PASSWORD_RESET_TTL_MS).toISOString()
+      const rawToken = createPasswordResetToken()
+      const tokenHash = hashPasswordResetToken(rawToken)
+      const requestedIpHash = hashClientIp(request.ip)
+
+      await store.passwordResets.invalidateForUser(user.id, nowIso)
+      await store.passwordResets.create({
+        id: randomUUID(),
+        userId: user.id,
+        tokenHash,
+        createdAt: nowIso,
+        expiresAt: expiresIso,
+        requestedIpHash,
+      })
+
+      const resetUrl = new URL('/reset-password', frontendOrigin)
+      resetUrl.searchParams.set('token', rawToken)
+      const emailPayload = buildPasswordResetEmail({
+        name: user.name,
+        resetUrl: resetUrl.toString(),
+      })
+
+      try {
+        await sendBrevoEmail({
+          config: resetEmailConfig,
+          toEmail: user.email,
+          toName: user.name,
+          ...emailPayload,
+        })
+      } catch (err) {
+        await store.passwordResets.invalidateForUser(user.id, new Date().toISOString())
+        console.warn('Password reset email delivery failed:', {
+          reason: err instanceof Error ? err.message : 'Unknown error',
+        })
+      }
+
+      return response.status(202).json({ message: FORGOT_GENERIC_MESSAGE })
+    },
+  )
+
+  router.post(
+    '/reset-password',
+    requireConfiguration,
+    requireTrustedOriginAndCsrf,
+    applyAuthRateLimit('reset-password', checkResetIpRateLimit),
+    async (request, response) => {
+      response.set('Cache-Control', 'no-store')
+      if (!isObjectBody(request.body)) {
+        return response.status(400).json({ error: RESET_INVALID_MESSAGE })
+      }
+
+      const token = typeof request.body.token === 'string' ? request.body.token.trim() : ''
+      const password = typeof request.body.password === 'string' ? request.body.password : ''
+
+      if (!isValidResetTokenFormat(token)) {
+        return response.status(400).json({ error: RESET_INVALID_MESSAGE })
+      }
+
+      if (
+        password.length < MIN_PASSWORD_LENGTH
+        || Array.from(password).length > MAX_PASSWORD_LENGTH
+      ) {
+        return response.status(400).json({
+          error: `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`,
+          details: {
+            password: `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`,
+          },
+        })
+      }
+
+      const tokenHash = hashPasswordResetToken(token)
+      const newPasswordHash = await hashPassword(password)
+      const nowIso = new Date().toISOString()
+
+      const result = await store.passwordResets.consumeAndResetPassword({
+        tokenHash,
+        newPasswordHash,
+        now: nowIso,
+      })
+      if (!result?.ok) {
+        return response.status(400).json({ error: RESET_INVALID_MESSAGE })
+      }
+
+      clearSessionCookies(response, cookiePolicy)
+      const csrfToken = createCsrfToken(jwtSecret)
+      setCsrfCookie(response, csrfToken, cookiePolicy)
+      return response.json({
+        message: 'Your password has been reset. Please sign in with your new password.',
+        csrfToken,
+      })
     },
   )
 

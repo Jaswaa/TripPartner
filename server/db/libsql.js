@@ -325,6 +325,87 @@ const buildRepositories = (exec, runInTx) => {
         )).rowsAffected === 1
       ),
     },
+    passwordResets: {
+      create: async (record) => {
+        await run(
+          `INSERT INTO password_reset_tokens (
+            id, user_id, token_hash, created_at, expires_at, requested_ip_hash
+          ) VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            record.id,
+            record.userId,
+            record.tokenHash,
+            record.createdAt,
+            record.expiresAt,
+            record.requestedIpHash ?? null,
+          ],
+        )
+      },
+      invalidateForUser: async (userId, now) => (
+        (await run(
+          'UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL',
+          [now, userId],
+        )).rowsAffected
+      ),
+      findByTokenHash: async (tokenHash) => {
+        const row = await getOne(
+          'SELECT * FROM password_reset_tokens WHERE token_hash = ?',
+          [tokenHash],
+        )
+        return row && {
+          id: row.id,
+          userId: row.user_id,
+          tokenHash: row.token_hash,
+          createdAt: row.created_at,
+          expiresAt: row.expires_at,
+          usedAt: row.used_at,
+        }
+      },
+      consumeAndResetPassword: async ({ tokenHash, newPasswordHash, now }) => runInTx(async (tx) => {
+        const row = (await tx.execute({
+          sql: 'SELECT * FROM password_reset_tokens WHERE token_hash = ?',
+          args: [tokenHash],
+        })).rows[0]
+        if (!row || row.used_at || row.expires_at <= now) return { ok: false, reason: 'invalid' }
+        const userRow = (await tx.execute({
+          sql: 'SELECT * FROM users WHERE id = ?',
+          args: [row.user_id],
+        })).rows[0]
+        if (!userRow || typeof userRow.password_hash !== 'string' || !userRow.password_hash.startsWith('scrypt$')) {
+          await tx.execute({
+            sql: 'UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL',
+            args: [now, row.user_id],
+          })
+          return { ok: false, reason: 'oauth_only' }
+        }
+        const consumed = await tx.execute({
+          sql: `UPDATE password_reset_tokens
+                SET used_at = ?
+                WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?`,
+          args: [now, tokenHash, now],
+        })
+        if (consumed.rowsAffected !== 1) return { ok: false, reason: 'invalid' }
+        await tx.execute({
+          sql: 'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?',
+          args: [newPasswordHash, now, row.user_id],
+        })
+        await tx.execute({
+          sql: 'UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL',
+          args: [now, row.user_id],
+        })
+        await tx.execute({
+          sql: 'UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
+          args: [now, row.user_id],
+        })
+        return { ok: true, userId: row.user_id }
+      }),
+      deleteExpired: async (now) => (
+        (await run(
+          'DELETE FROM password_reset_tokens WHERE expires_at <= ? OR (used_at IS NOT NULL AND used_at <= ?)',
+          [now, now],
+        )).rowsAffected
+      ),
+    },
     sessions: {
       create: async (session) => {
         await run(

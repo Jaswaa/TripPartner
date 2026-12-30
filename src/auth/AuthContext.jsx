@@ -130,6 +130,28 @@ export function AuthProvider({ children }) {
     return data
   }, [ensureCsrfToken])
 
+  const requestPasswordReset = useCallback(async (email) => {
+    const token = await ensureCsrfToken()
+    return authRequest('/forgot-password', {
+      method: 'POST',
+      body: { email },
+      csrfToken: token,
+    })
+  }, [ensureCsrfToken])
+
+  const resetPassword = useCallback(async ({ token: resetToken, password }) => {
+    const csrf = await ensureCsrfToken()
+    const data = await authRequest('/reset-password', {
+      method: 'POST',
+      body: { token: resetToken, password },
+      csrfToken: csrf,
+    })
+    setUser(null)
+    setStatus('unauthenticated')
+    if (data.csrfToken) storeCsrfToken(data.csrfToken)
+    return data
+  }, [ensureCsrfToken, storeCsrfToken])
+
   const value = useMemo(() => ({
     user,
     status,
@@ -142,6 +164,8 @@ export function AuthProvider({ children }) {
     updateProfile,
     prepareGoogleLink,
     unlinkGoogle,
+    requestPasswordReset,
+    resetPassword,
     ensureCsrfToken,
   }), [
     user,
@@ -155,6 +179,8 @@ export function AuthProvider({ children }) {
     updateProfile,
     prepareGoogleLink,
     unlinkGoogle,
+    requestPasswordReset,
+    resetPassword,
     ensureCsrfToken,
   ])
 

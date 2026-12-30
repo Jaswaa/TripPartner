@@ -28,6 +28,12 @@ services:
         sync: false
       - key: GOOGLE_REDIRECT_URI
         sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: EMAIL_FROM_NAME
+        value: TripPartner
       - key: GEMINI_MODEL
         value: gemini-helium
       - key: GEMINI_RECOMMENDATION_FALLBACK_MODEL

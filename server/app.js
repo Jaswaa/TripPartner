@@ -36,6 +36,7 @@ export const createApp = ({
   discoveryRateLimit,
   authRateLimit,
   googleOAuth,
+  passwordResetEmail,
   assistantGeminiRetrySleep,
   assistantGeminiRetryRandom,
   staticDistDir = defaultDistDir,
@@ -145,6 +146,7 @@ export const createApp = ({
     cookiePolicy,
     authRateLimit,
     googleOAuth,
+    passwordResetEmail,
   }))
 
   app.use('/api/assistant', (_request, response, next) => {

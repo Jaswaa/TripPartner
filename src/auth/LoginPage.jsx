@@ -89,6 +89,14 @@ export default function LoginPage() {
           autoComplete="current-password"
           error={fieldErrors.password}
         />
+        <div className="-mt-2 flex justify-end">
+          <Link
+            to="/forgot-password"
+            className="text-xs font-semibold text-[#38BDF8] underline-offset-4 transition hover:text-[#7DD3FC] hover:underline"
+          >
+            Forgot password?
+          </Link>
+        </div>
         <button
           type="submit"
           disabled={submitting}

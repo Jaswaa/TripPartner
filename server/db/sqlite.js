@@ -203,6 +203,34 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
     DELETE FROM sessions
     WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)
   `)
+  const insertPasswordReset = database.prepare(`
+    INSERT INTO password_reset_tokens (
+      id, user_id, token_hash, created_at, expires_at, requested_ip_hash
+    )
+    VALUES (@id, @userId, @tokenHash, @createdAt, @expiresAt, @requestedIpHash)
+  `)
+  const findPasswordResetByHash = database.prepare(`
+    SELECT * FROM password_reset_tokens WHERE token_hash = ?
+  `)
+  const consumePasswordReset = database.prepare(`
+    UPDATE password_reset_tokens
+    SET used_at = @now
+    WHERE token_hash = @tokenHash
+      AND used_at IS NULL
+      AND expires_at > @now
+  `)
+  const invalidateOtherResetsForUser = database.prepare(`
+    UPDATE password_reset_tokens
+    SET used_at = ?
+    WHERE user_id = ? AND used_at IS NULL
+  `)
+  const updateUserPasswordStmt = database.prepare(`
+    UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?
+  `)
+  const deleteExpiredPasswordResets = database.prepare(`
+    DELETE FROM password_reset_tokens
+    WHERE expires_at <= ? OR (used_at IS NOT NULL AND used_at <= ?)
+  `)
   const insertRefreshHistory = database.prepare(`
     INSERT OR IGNORE INTO session_refresh_history (token_hash, session_id, rotated_at)
     VALUES (@oldHash, @sessionId, @rotatedAt)
@@ -526,6 +554,48 @@ export const createSqliteStore = ({ databasePath = process.env.DATABASE_PATH || 
       revoke: (id, now) => revokeSession.run(now, id).changes === 1,
       revokeAllForUser: (userId, now) => revokeAllSessionsForUser.run(now, userId).changes,
       deleteExpired: (now) => deleteExpiredSessions.run(now, now).changes,
+    },
+    passwordResets: {
+      create: (record) => {
+        insertPasswordReset.run({
+          id: record.id,
+          userId: record.userId,
+          tokenHash: record.tokenHash,
+          createdAt: record.createdAt,
+          expiresAt: record.expiresAt,
+          requestedIpHash: record.requestedIpHash ?? null,
+        })
+      },
+      invalidateForUser: (userId, now) => (
+        invalidateOtherResetsForUser.run(now, userId).changes
+      ),
+      findByTokenHash: (tokenHash) => {
+        const row = findPasswordResetByHash.get(tokenHash)
+        return row ? {
+          id: row.id,
+          userId: row.user_id,
+          tokenHash: row.token_hash,
+          createdAt: row.created_at,
+          expiresAt: row.expires_at,
+          usedAt: row.used_at,
+        } : null
+      },
+      consumeAndResetPassword: ({ tokenHash, newPasswordHash, now }) => database.transaction(() => {
+        const row = findPasswordResetByHash.get(tokenHash)
+        if (!row || row.used_at || row.expires_at <= now) return { ok: false, reason: 'invalid' }
+        const userRow = findUserById.get(row.user_id)
+        if (!userRow || typeof userRow.password_hash !== 'string' || !userRow.password_hash.startsWith('scrypt$')) {
+          invalidateOtherResetsForUser.run(now, row.user_id)
+          return { ok: false, reason: 'oauth_only' }
+        }
+        const consumed = consumePasswordReset.run({ tokenHash, now })
+        if (consumed.changes !== 1) return { ok: false, reason: 'invalid' }
+        updateUserPasswordStmt.run(newPasswordHash, now, row.user_id)
+        invalidateOtherResetsForUser.run(now, row.user_id)
+        revokeAllSessionsForUser.run(now, row.user_id)
+        return { ok: true, userId: row.user_id }
+      })(),
+      deleteExpired: (now) => deleteExpiredPasswordResets.run(now, now).changes,
     },
     trips: {
       create: (trip) => {

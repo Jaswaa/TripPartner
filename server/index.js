@@ -14,6 +14,13 @@ const start = async () => {
       console.warn('Expired session cleanup skipped:', cleanupError instanceof Error ? cleanupError.message : 'Unknown error')
     }
   }
+  if (typeof store.passwordResets?.deleteExpired === 'function') {
+    try {
+      await store.passwordResets.deleteExpired(new Date().toISOString())
+    } catch (cleanupError) {
+      console.warn('Expired password reset cleanup skipped:', cleanupError instanceof Error ? cleanupError.message : 'Unknown error')
+    }
+  }
   const app = createApp({ store })
   const server = app.listen(port, host, () => {
     console.log(`TripPartner API listening on port ${port} (db=${store.dialect})`)
