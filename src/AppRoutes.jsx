@@ -9,6 +9,8 @@ import RequireAuth from './auth/RequireAuth.jsx'
 import ResetPasswordPage from './auth/ResetPasswordPage.jsx'
 import SavedTripPage from './auth/SavedTripPage.jsx'
 import SignupPage from './auth/SignupPage.jsx'
+import PrivacyPolicyPage from './legal/PrivacyPolicyPage.jsx'
+import TermsOfServicePage from './legal/TermsOfServicePage.jsx'
 import HomePage from './App.jsx'
 import { readPendingItinerary } from './pendingItinerary.js'
 
@@ -44,6 +46,8 @@ export default function AppRoutes() {
       <Route path="/signup" element={<GuestRoute><SignupPage /></GuestRoute>} />
       <Route path="/forgot-password" element={<GuestRoute><ForgotPasswordPage /></GuestRoute>} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+      <Route path="/terms-of-service" element={<TermsOfServicePage />} />
       <Route
         path="/profile"
         element={<RequireAuth><ProfilePage /></RequireAuth>}

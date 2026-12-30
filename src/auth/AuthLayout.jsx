@@ -68,7 +68,13 @@ export default function AuthLayout({
         </main>
 
         <footer className="border-t border-[#334155]/60 py-6 text-center text-xs text-[#64748B]">
-          TripPartner · Thoughtful travel planning across India.
+          <div className="mx-auto flex max-w-7xl flex-col items-center justify-center gap-2 px-5 sm:flex-row sm:gap-5">
+            <span>TripPartner · Thoughtful travel planning across India.</span>
+            <div className="flex items-center gap-4 text-[#94A3B8]">
+              <Link to="/privacy-policy" className="transition hover:text-[#F1F5F9]">Privacy Policy</Link>
+              <Link to="/terms-of-service" className="transition hover:text-[#F1F5F9]">Terms of Service</Link>
+            </div>
+          </div>
         </footer>
       </div>
     )
@@ -126,8 +132,12 @@ export default function AuthLayout({
           </div>
         </section>
 
-        <footer className="text-center text-xs text-[#64748B]">
-          Your journey, thoughtfully planned.
+        <footer className="flex flex-col items-center gap-2 text-center text-xs text-[#64748B]">
+          <span>Your journey, thoughtfully planned.</span>
+          <div className="flex items-center gap-4 text-[#94A3B8]">
+            <Link to="/privacy-policy" className="transition hover:text-[#F1F5F9]">Privacy Policy</Link>
+            <Link to="/terms-of-service" className="transition hover:text-[#F1F5F9]">Terms of Service</Link>
+          </div>
         </footer>
       </main>
     </div>

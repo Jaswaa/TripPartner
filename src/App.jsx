@@ -2111,6 +2111,8 @@ function App() {
             <a href="#explore" className="transition hover:text-[#F1F5F9]">Explore</a>
             <a href="#features" className="transition hover:text-[#F1F5F9]">Features</a>
             <Link to="/my-trips" className="transition hover:text-[#F1F5F9]">My Trips</Link>
+            <Link to="/privacy-policy" className="transition hover:text-[#F1F5F9]">Privacy Policy</Link>
+            <Link to="/terms-of-service" className="transition hover:text-[#F1F5F9]">Terms of Service</Link>
           </div>
           <p className="text-xs text-[#64748B]">Thoughtful AI travel planning for India.</p>
         </div>
